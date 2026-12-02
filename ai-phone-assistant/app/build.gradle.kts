@@ -43,12 +43,12 @@ val modelDirectory = layout.buildDirectory.dir("generated/voice-assets")
 val prepareSpeechModel by tasks.registering {
  val version = "vosk-model-small-ru-0.22"
  outputs.dir(modelDirectory)
- val localArchive = providers.gradleProperty("speechModelArchive")
+ val localArchive = providers.gradleProperty("speechModelArchive").orNull?.let { file(it) }
  inputs.property("model", version)
- inputs.files(localArchive.map { file(it) })
+ if (localArchive != null) inputs.file(localArchive)
  doLast {
   val archive = temporaryDir.resolve("$version.zip")
-  if (localArchive.isPresent) file(localArchive.get()).copyTo(archive, overwrite = true)
+  if (localArchive != null) localArchive.copyTo(archive, overwrite = true)
   else URI("https://alphacephei.com/vosk/models/$version.zip").toURL().openConnection().apply {
    connectTimeout = 15000
    readTimeout = 60000

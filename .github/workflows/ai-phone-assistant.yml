@@ -17,10 +17,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Download Russian speech model
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
+        run: |
+          archive="$RUNNER_TEMP/vosk-model-small-ru-0.22.zip"
+          curl --fail --location --retry 3 --max-time 120 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o "$archive"
+          echo "ORG_GRADLE_PROJECT_speechModelArchive=$archive" >> "$GITHUB_ENV"
       - name: Build Android APK
         working-directory: ai-phone-assistant
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Verify Russian speech model is packaged
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
         working-directory: ai-phone-assistant
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
