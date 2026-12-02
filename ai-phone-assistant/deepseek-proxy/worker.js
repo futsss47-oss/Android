@@ -54,18 +54,41 @@ export default {
     body:JSON.stringify({model:"deepseek-flash",thinking:{type:"disabled"},max_tokens:dialogue ? 400 : 160,response_format:{type:"json_object"},messages}),
     signal:AbortSignal.timeout(18000)
    });
-  } catch { return new Response("AI unavailable", {status:502}); }
-  if (!upstream.ok) return new Response("AI request failed", {status:502});
+  } catch (error) {
+   console.warn("deepseek_transport_error", {reason: error?.name, dialogue});
+   return new Response("AI unavailable", {status:502});
+  }
+  if (!upstream.ok) {
+   console.warn("deepseek_http_error", {status: upstream.status, dialogue});
+   return new Response("AI request failed", {status:502});
+  }
   try {
    const raw = await upstream.json();
-   const obj = JSON.parse(raw.choices[0].message.content);
-   if (!allowed.includes(obj.action) || typeof obj.argument !== "string" || obj.argument.length > 180) throw Error("Invalid action");
-
-   if (obj.action === "settings" && !["general","bluetooth","wifi"].includes(obj.argument)) throw Error("Settings not allowed");
-   const reply = typeof obj.reply === "string" ? obj.reply.trim() : "";
-   if (reply.length > 500 || (obj.action === "reply" && !reply) ||
-    (obj.action === "telegram_draft" && (!obj.argument.trim() || !reply))) throw Error("Invalid reply");
-   return new Response(JSON.stringify({action:obj.action,argument:obj.argument,reply}), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
-  } catch { return new Response("Invalid AI response", {status:502}); }
+   const choice = raw.choices?.[0];
+   const content = choice?.message?.content;
+   let obj;
+   try { obj = JSON.parse(content); }
+   catch { console.warn("deepseek_bad_json", {finish: choice?.finish_reason, dialogue}); }
+   const argument = typeof obj?.argument === "string" ? obj.argument.trim() : "";
+   const reply = typeof obj?.reply === "string" ? obj.reply.trim() : "";
+   const needsArgument = ["open_app","open_maps","open_2gis","settings","telegram_draft"].includes(obj?.action);
+   const needsReply = ["reply","telegram_draft"].includes(obj?.action);
+   const valid = allowed.includes(obj?.action) && argument.length <= 180 && reply.length <= 500 &&
+    (!needsArgument || argument.length > 0) && (!needsReply || reply.length > 0) &&
+    (obj.action !== "settings" || ["general","bluetooth","wifi"].includes(argument));
+   if (!valid) {
+    if (obj) console.warn("deepseek_bad_schema", {finish: choice?.finish_reason, dialogue});
+    if (dialogue) return json({action:"reply",argument:"",reply:"Не удалось разобрать ответ. Повтори команду или скажи её иначе."});
+    return new Response("Invalid AI response", {status:502});
+   }
+   return json({action:obj.action,argument,reply});
+  } catch {
+   console.warn("deepseek_bad_envelope", {dialogue});
+   return new Response("Invalid AI response", {status:502});
+  }
  }
 };
+
+function json(value) {
+ return new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+}
