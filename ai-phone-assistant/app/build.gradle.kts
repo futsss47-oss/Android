@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
  id("com.android.application")
  id("org.jetbrains.kotlin.android")
@@ -12,8 +15,8 @@ android {
   applicationId = "com.example.aiphoneassistant"
   minSdk = 26
   targetSdk = 35
-  versionCode = 7
-  versionName = "0.6"
+  versionCode = 8
+  versionName = "0.7"
  }
  if (releaseKeystore != null) {
   val releaseSigning = signingConfigs.create("release") {
@@ -30,3 +33,45 @@ android {
  }
  kotlinOptions { jvmTarget = "17" }
 }
+
+dependencies {
+ implementation("com.alphacephei:vosk-android:0.3.47")
+ implementation("net.java.dev.jna:jna:5.13.0@aar")
+}
+
+val prepareSpeechModel by tasks.registering {
+ val version = "vosk-model-small-ru-0.22"
+ val modelDirectory = layout.buildDirectory.dir("generated/voice-assets")
+ outputs.dir(modelDirectory)
+ val localArchive = providers.gradleProperty("speechModelArchive")
+ inputs.property("model", version)
+ inputs.files(localArchive.map { file(it) })
+ doLast {
+  val archive = temporaryDir.resolve("$version.zip")
+  if (localArchive.isPresent) file(localArchive.get()).copyTo(archive, overwrite = true)
+  else URI("https://alphacephei.com/vosk/models/$version.zip").toURL().openConnection().apply {
+   connectTimeout = 15000
+   readTimeout = 60000
+  }.getInputStream().use { source -> archive.outputStream().use { source.copyTo(it) } }
+  val digest = MessageDigest.getInstance("SHA-256")
+  archive.inputStream().use { input ->
+   val buffer = ByteArray(8192)
+   var read = input.read(buffer)
+   while (read != -1) {
+    digest.update(buffer, 0, read)
+    read = input.read(buffer)
+   }
+  }
+  check(digest.digest().joinToString("") { "%02x".format(it) } ==
+   "961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4") { "Russian speech model checksum mismatch" }
+  copy {
+   from(zipTree(archive))
+   into(modelDirectory)
+  }
+  val model = modelDirectory.get().asFile.resolve(version)
+  check(model.resolve("am/final.mdl").isFile) { "Russian speech model is incomplete" }
+  model.resolve("uuid").writeText(version)
+  archive.delete()
+ }
+}
+android.sourceSets["main"].assets.srcDir(prepareSpeechModel)

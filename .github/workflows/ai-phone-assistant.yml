@@ -1,7 +1,7 @@
 name: Build AI Phone Assistant APK
 on:
   push:
-    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04]
+    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04, feature/ai-phone-assistant-dialog]
   workflow_dispatch:
 jobs:
   build:
@@ -27,7 +27,7 @@ jobs:
           if-no-files-found: error
       - name: Build signed release APK
         id: release
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04' || github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
         working-directory: ai-phone-assistant
         shell: bash
         env:

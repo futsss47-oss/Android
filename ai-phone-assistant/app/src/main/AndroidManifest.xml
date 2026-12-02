@@ -11,13 +11,15 @@
   <package android:name="ru.dublgis.dgismobile"/>
   <package android:name="com.google.android.youtube"/>
   <intent><action android:name="android.speech.RecognitionService"/></intent>
+  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
  </queries>
  <application android:label="AI Phone Assistant" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-  <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone"/>
+  <service android:name=".DialogueService" android:exported="false" android:foregroundServiceType="microphone"/>
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
   <activity android:name=".ConnectionSettingsActivity" android:exported="false"/>
+  <activity android:name=".MemoryActivity" android:exported="false"/>
   <receiver android:name=".VoiceCommandWidget" android:exported="false" android:label="Голосовая команда DeepSeek">
    <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
    <meta-data android:name="android.appwidget.provider" android:resource="@xml/voice_command_widget"/>

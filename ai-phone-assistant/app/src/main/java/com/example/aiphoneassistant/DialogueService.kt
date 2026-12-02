@@ -1,0 +1,248 @@
+package com.example.aiphoneassistant
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class DialogueService : Service(), RecognitionListener {
+ companion object {
+  internal const val START = "com.example.aiphoneassistant.START_DIALOGUE"
+  internal const val STOP = "com.example.aiphoneassistant.STOP_DIALOGUE"
+  internal var instance: DialogueService? = null
+   private set
+  internal var observer: (() -> Unit)? = null
+  internal var lastStatus = ""
+   private set
+ }
+
+ private val main = Handler(Looper.getMainLooper())
+ private val history = mutableListOf<DialogueTurn>()
+ private var model: Model? = null
+ private var recognizer: Recognizer? = null
+ private var speech: SpeechService? = null
+ private var tts: TextToSpeech? = null
+ private var ttsReady = false
+ private var busy = false
+ private var utterance = 0
+ private var waitingForSpeech: String? = null
+ private var pendingText = ""
+ private var active = false
+ internal var pending: AiAction? = null
+  private set
+
+ override fun onBind(intent: Intent?) = null
+
+ override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+  if (intent?.action == STOP) {
+   finish("Диалог завершён")
+  } else if (intent?.action == START && !active) {
+   try {
+    val manager = getSystemService(NotificationManager::class.java)
+    manager.createNotificationChannel(NotificationChannel(
+     "voice_dialogue", "Голосовой диалог", NotificationManager.IMPORTANCE_LOW
+    ))
+    startForeground(64, notification("Загружаю распознавание"))
+    active = true
+    instance = this
+    update("Загружаю распознавание")
+    initializeTts()
+    StorageService.unpack(this, "vosk-model-small-ru-0.22", "ru-speech",
+     ::startRecognition, { finish("Ошибка загрузки распознавания: ${it.message}") })
+   } catch (error: Exception) {
+    finish("Не удалось начать диалог: ${error.message}")
+   }
+  }
+  return START_NOT_STICKY
+ }
+
+ private fun notification(message: String): Notification {
+  val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+  val open = PendingIntent.getActivity(this, 0,
+   Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
+  val stop = PendingIntent.getService(this, 1, Intent(this, DialogueService::class.java).setAction(STOP), flags)
+  return Notification.Builder(this, "voice_dialogue")
+   .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Голосовой диалог")
+   .setContentText(message).setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true)
+   .addAction(android.R.drawable.ic_delete, "Стоп", stop).build()
+ }
+
+ private fun startRecognition(loaded: Model) {
+  if (!active) { loaded.close(); return }
+  model = loaded
+  try {
+   val engine = Recognizer(loaded, 16000f)
+   recognizer = engine
+   speech = SpeechService(engine, 16000f).also { it.startListening(this) }
+   update("Слушаю")
+  } catch (error: Exception) {
+   finish("Микрофон недоступен: ${error.message}")
+  }
+ }
+
+ private fun initializeTts() {
+  tts = TextToSpeech(this) { status ->
+   main.post {
+    if (!active) return@post
+    val engine = tts ?: return@post
+    if (status != TextToSpeech.SUCCESS || engine.setLanguage(Locale.forLanguageTag("ru-RU")) < TextToSpeech.LANG_AVAILABLE) {
+     update("Русский голос синтезатора недоступен. Ответы видны на экране.")
+     return@post
+    }
+    ttsReady = true
+    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+     override fun onStart(id: String) {}
+     override fun onDone(id: String) { main.post { resumeAfterSpeech(id) } }
+     @Deprecated("Legacy TTS error callback")
+     override fun onError(id: String) { main.post { resumeAfterSpeech(id) } }
+    })
+   }
+  }
+ }
+
+ override fun onResult(hypothesis: String?) {
+  if (!active || busy) return
+  val text = runCatching { JSONObject(hypothesis ?: "{}").optString("text").trim() }.getOrDefault("")
+  if (text.isEmpty()) return
+  if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
+    "заверши диалог", "останови диалог", "стоп")) {
+   finish("Диалог завершён")
+   return
+  }
+  pending = null
+  busy = true
+  speech?.setPause(true)
+  update("Ты: $text\nОбрабатываю реплику…")
+  val launch = Regex("""^(?:открой|открыть|запусти)\s+(?:приложение\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+   .matchEntire(text)?.groupValues?.get(1)
+  if (launch != null && PhoneActions(this).appMatches(launch).isNotEmpty()) {
+   propose(text, AiAction("open_app", launch))
+   return
+  }
+  val preferences = getSharedPreferences("ai_proxy", MODE_PRIVATE)
+  val url = preferences.getString("url", "").orEmpty()
+  val token = preferences.getString("token", "").orEmpty()
+  val context = history.toList()
+  thread {
+   val result = runCatching { DeepSeekClient.dialogue(url, token, text.take(500), context) }
+   main.post {
+    if (!active) return@post
+    result.fold({ propose(text, it) }, {
+     speak("Ошибка DeepSeek. ${it.message.orEmpty()}")
+    })
+   }
+  }
+ }
+
+ private fun propose(text: String, proposal: AiAction) {
+  pendingText = text
+  when (proposal.action) {
+   "reply", "unknown" -> respond(text, proposal.reply.ifBlank { "Уточни, пожалуйста, что нужно сделать." })
+   "telegram_draft" -> {
+    pending = proposal
+    respond(text, "Черновик для «${proposal.argument}»: ${proposal.reply}. Проверь его в помощнике.")
+   }
+   else -> {
+    pending = proposal
+    update("Ты: $text")
+    if (pending != null) speak("Открой помощник через уведомление, чтобы продолжить действие.")
+   }
+  }
+ }
+
+ internal fun takeAction(): AiAction? = pending.also { pending = null }
+
+ internal fun actionResponse(message: String) {
+  if (!active) return
+  respond(pendingText, message)
+ }
+
+ private fun respond(text: String, reply: String) {
+  history += DialogueTurn("user", text)
+  history += DialogueTurn("assistant", reply)
+  while (history.size > 8) history.removeAt(0)
+  speak(reply)
+ }
+
+ private fun speak(message: String) {
+  busy = true
+  speech?.setPause(true)
+  update(message)
+  val engine = tts
+  if (ttsReady && engine != null) {
+   val id = (++utterance).toString()
+   waitingForSpeech = id
+   if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+    main.postDelayed({
+     if (waitingForSpeech == id) { engine.stop(); resumeAfterSpeech(id) }
+    }, 40000)
+    return
+   }
+  }
+  resumeListening()
+ }
+
+ private fun resumeAfterSpeech(id: String) {
+  if (active && id == waitingForSpeech) resumeListening()
+ }
+
+ private fun resumeListening() {
+  waitingForSpeech = null
+  busy = false
+  speech?.reset()
+  speech?.setPause(false)
+ }
+
+ override fun onPartialResult(hypothesis: String?) {}
+ override fun onFinalResult(hypothesis: String?) {}
+ override fun onError(exception: Exception?) {
+  if (active) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
+ }
+ override fun onTimeout() {
+  if (active) finish("Распознавание остановлено")
+ }
+
+ private fun update(message: String) {
+  lastStatus = message
+  if (active) {
+   val notificationText = if (pending != null) "Откройте помощник, чтобы продолжить" else "Диалог активен"
+   getSystemService(NotificationManager::class.java).notify(64, notification(notificationText))
+  }
+  observer?.invoke()
+ }
+
+ private fun finish(message: String) {
+  active = false
+  if (instance === this) instance = null
+  update(message)
+  stopSelf()
+ }
+
+ override fun onDestroy() {
+  active = false
+  if (instance === this) instance = null
+  main.removeCallbacksAndMessages(null)
+  speech?.let { it.cancel(); it.shutdown() }
+  recognizer?.close()
+  model?.close()
+  tts?.stop()
+  tts?.shutdown()
+  stopForeground(STOP_FOREGROUND_REMOVE)
+  observer?.invoke()
+  super.onDestroy()
+ }
+}
