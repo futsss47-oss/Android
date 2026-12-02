@@ -39,9 +39,9 @@ dependencies {
  implementation("net.java.dev.jna:jna:5.13.0@aar")
 }
 
+val modelDirectory = layout.buildDirectory.dir("generated/voice-assets")
 val prepareSpeechModel by tasks.registering {
  val version = "vosk-model-small-ru-0.22"
- val modelDirectory = layout.buildDirectory.dir("generated/voice-assets")
  outputs.dir(modelDirectory)
  val localArchive = providers.gradleProperty("speechModelArchive")
  inputs.property("model", version)
@@ -74,4 +74,5 @@ val prepareSpeechModel by tasks.registering {
   archive.delete()
  }
 }
-android.sourceSets["main"].assets.srcDir(prepareSpeechModel)
+android.sourceSets["main"].assets.srcDir(modelDirectory)
+tasks.named("preBuild").configure { dependsOn(prepareSpeechModel) }
