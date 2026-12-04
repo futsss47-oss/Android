@@ -1,7 +1,7 @@
 name: Build AI Phone Assistant APK
 on:
   push:
-    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04, feature/ai-phone-assistant-dialog]
+    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04, feature/ai-phone-assistant-dialog, feature/ai-phone-assistant-navigation]
   workflow_dispatch:
 jobs:
   build:
@@ -18,7 +18,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Download Russian speech model
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation'
         run: |
           archive="$RUNNER_TEMP/vosk-model-small-ru-0.22.zip"
           curl --fail --location --retry 3 --max-time 120 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o "$archive"
@@ -27,7 +27,7 @@ jobs:
         working-directory: ai-phone-assistant
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Verify Russian speech model is packaged
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation'
         working-directory: ai-phone-assistant
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
@@ -40,7 +40,7 @@ jobs:
           if-no-files-found: error
       - name: Build signed release APK
         id: release
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04' || github.ref == 'refs/heads/feature/ai-phone-assistant-dialog'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04' || github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation'
         working-directory: ai-phone-assistant
         shell: bash
         env:

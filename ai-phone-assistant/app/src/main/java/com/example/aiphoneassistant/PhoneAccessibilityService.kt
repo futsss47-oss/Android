@@ -21,41 +21,94 @@ class PhoneAccessibilityService : AccessibilityService() {
   pendingClick = null
  }
 
- fun clickAfterLaunch(targetPackage: String, label: String) {
+ fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null) {
+  require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
+  val expected = ScreenCommand.key(label)
   val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+  fun finish(message: String) {
+   cancelClick()
+   notifyUser(message)
+   callback?.invoke(message)
+  }
   val click = object : Runnable {
    var targetSeen = false
    override fun run() {
     val root = rootInActiveWindow
-    val active = root?.packageName?.toString()
-    if (targetSeen && active != targetPackage) { cancelClick(); return }
-    if (root != null && active == targetPackage) {
-     targetSeen = true
-     val buttons = mutableSetOf<AccessibilityNodeInfo>()
-     fun collect(node: AccessibilityNodeInfo) {
-      if (!node.isVisibleToUser) return
-      if (listOf(node.text, node.contentDescription).any { it?.toString()?.trim()?.equals(label, true) == true }) {
-       var button: AccessibilityNodeInfo? = node
-       while (button != null && !button.isClickable) button = button.parent
-       if (button != null && button.isEnabled && button.packageName?.toString() == targetPackage) buttons.add(button)
+    if (root != null) {
+     try {
+      val active = root.packageName?.toString()
+      if (targetSeen && active != targetPackage) {
+       finish("Переход отменён: активное приложение сменилось.")
+       return
       }
-      for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it) }
-     }
-     collect(root)
-     if (buttons.isNotEmpty()) {
-      cancelClick()
-      val ok = buttons.singleOrNull()?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-      if (!ok) notifyUser("Не удалось однозначно нажать «$label»")
-      return
-     }
+      if (active == targetPackage) {
+       targetSeen = true
+       when (findAndClick(root, targetPackage, expected)) {
+        ClickResult.CLICKED -> { finish("Нажал «$label»."); return }
+        ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
+        ClickResult.NOT_READY -> Unit
+       }
+      }
+     } finally { root.recycle() }
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
-    else { cancelClick(); notifyUser("Кнопка «$label» не найдена") }
+    else finish("На экране не нашёл доступную кнопку «$label».")
    }
   }
   pendingClick = click
-  handler.postDelayed(click, 200)
+  handler.postDelayed(click, 250)
+ }
+
+ private enum class ClickResult { CLICKED, AMBIGUOUS, NOT_READY }
+
+ /** Traverse only the foreground application's visible node tree. Never export its contents. */
+ private fun findAndClick(root: AccessibilityNodeInfo, targetPackage: String, label: String): ClickResult {
+  val matches = mutableListOf<AccessibilityNodeInfo>()
+  var visited = 0
+  var incomplete = false
+  fun collect(node: AccessibilityNodeInfo, depth: Int) {
+   if (matches.size >= 2 || !node.isVisibleToUser) return
+   if (++visited > 500 || depth > 30) { incomplete = true; return }
+   if (node.packageName?.toString() != targetPackage) return
+   val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription).any {
+    it != null && ScreenCommand.key(it.toString()) == label
+   }
+   if (named) {
+    var button: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
+    var levels = 0
+    while (button != null && !button.isClickable && levels++ < 4) {
+     val parent = button.parent
+     button.recycle()
+     button = parent
+    }
+    if (button != null) {
+     if (button.isClickable && button.isEnabled && button.isVisibleToUser && !button.isEditable &&
+      !button.isPassword && button.packageName?.toString() == targetPackage &&
+      listOfNotNull(button.text, button.contentDescription).all {
+       it.isBlank() || ScreenCommand.isNavigationLabel(it.toString())
+      } && matches.none { it == button }) matches.add(button)
+     else button.recycle()
+    }
+   }
+   for (i in 0 until node.childCount) {
+    if (matches.size >= 2 || incomplete) break
+    val child = node.getChild(i) ?: continue
+    try { collect(child, depth + 1) } finally { child.recycle() }
+   }
+  }
+  try {
+   collect(root, 0)
+   if (matches.size > 1 || incomplete) return ClickResult.AMBIGUOUS
+   val button = matches.singleOrNull() ?: return ClickResult.NOT_READY
+   // Refresh the node just before acting so a stale tree cannot click after a screen change.
+   val foreground = rootInActiveWindow
+   try {
+    if (foreground == null || foreground.packageName?.toString() != targetPackage || foreground.windowId != root.windowId ||
+     !button.refresh() || !button.isVisibleToUser || !button.isEnabled) return ClickResult.NOT_READY
+    return if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ClickResult.CLICKED else ClickResult.NOT_READY
+   } finally { foreground?.recycle() }
+  } finally { matches.forEach { it.recycle() } }
  }
 
  private fun notifyUser(message: String) {

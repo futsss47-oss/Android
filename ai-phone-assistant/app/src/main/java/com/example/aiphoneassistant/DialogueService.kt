@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -16,7 +17,6 @@ import org.vosk.Recognizer
 import org.vosk.android.RecognitionListener
 import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
-import java.util.Locale
 import kotlin.concurrent.thread
 
 class DialogueService : Service(), RecognitionListener {
@@ -37,6 +37,13 @@ class DialogueService : Service(), RecognitionListener {
  private var speech: SpeechService? = null
  private var tts: TextToSpeech? = null
  private var ttsReady = false
+ private var voiceGeneration = 0
+ private val voiceSettings by lazy { RussianVoice.settings(this) }
+ private val voiceSettingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+  main.removeCallbacks(reloadVoice)
+  main.post(reloadVoice)
+ }
+ private val reloadVoice = Runnable { if (active) initializeTts() }
  private var busy = false
  private var utterance = 0
  private var waitingForSpeech: String? = null
@@ -60,6 +67,7 @@ class DialogueService : Service(), RecognitionListener {
     active = true
     instance = this
     update("Загружаю распознавание")
+    voiceSettings.registerOnSharedPreferenceChangeListener(voiceSettingsListener)
     initializeTts()
     StorageService.unpack(this, "vosk-model-small-ru-0.22", "ru-speech",
      ::startRecognition, { finish("Ошибка загрузки распознавания: ${it.message}") })
@@ -95,23 +103,29 @@ class DialogueService : Service(), RecognitionListener {
  }
 
  private fun initializeTts() {
-  tts = TextToSpeech(this) { status ->
+  val generation = ++voiceGeneration
+  val chosenEngine = voiceSettings.getString(RussianVoice.ENGINE, null)
+  val chosenVoice = voiceSettings.getString(RussianVoice.NAME, null)
+  ttsReady = false
+  tts?.stop()
+  tts?.shutdown()
+  if (waitingForSpeech != null) resumeListening()
+  val onInit = TextToSpeech.OnInitListener { status ->
    main.post {
-    if (!active) return@post
+    if (!active || generation != voiceGeneration) return@post
     val engine = tts ?: return@post
-    if (status != TextToSpeech.SUCCESS || engine.setLanguage(Locale.forLanguageTag("ru-RU")) < TextToSpeech.LANG_AVAILABLE) {
-     update("Русский голос синтезатора недоступен. Ответы видны на экране.")
-     return@post
-    }
-    ttsReady = true
+    ttsReady = status == TextToSpeech.SUCCESS && RussianVoice.select(engine, chosenVoice) != null
+    if (!ttsReady) return@post
     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
      override fun onStart(id: String) {}
      override fun onDone(id: String) { main.post { resumeAfterSpeech(id) } }
      @Deprecated("Legacy TTS error callback")
-     override fun onError(id: String) { main.post { resumeAfterSpeech(id) } }
+     override fun onError(id: String) { main.post { voiceFailed(id) } }
+     override fun onStop(id: String, interrupted: Boolean) { main.post { resumeAfterSpeech(id) } }
     })
    }
   }
+  tts = if (chosenEngine == null) TextToSpeech(this, onInit) else TextToSpeech(this, onInit, chosenEngine)
  }
 
  override fun onResult(hypothesis: String?) {
@@ -127,8 +141,8 @@ class DialogueService : Service(), RecognitionListener {
   busy = true
   speech?.setPause(true)
   update("Ты: $text\nОбрабатываю реплику…")
-  val launch = Regex("""^(?:открой|открыть|запусти)\s+(?:приложение\s+)?(.+)$""", RegexOption.IGNORE_CASE)
-   .matchEntire(text)?.groupValues?.get(1)
+  if (handleScreenCommand(text)) return
+  val launch = ScreenCommand.launchTarget(text)
   if (launch != null && PhoneActions(this).appMatches(launch).isNotEmpty()) {
    propose(text, AiAction("open_app", launch))
    return
@@ -145,6 +159,19 @@ class DialogueService : Service(), RecognitionListener {
      speak("Ошибка DeepSeek. ${it.message.orEmpty()}")
     })
    }
+  }
+ }
+
+ private fun handleScreenCommand(text: String): Boolean {
+  return try {
+   val navigation = ScreenCommand.parse(text) ?: return false
+   PhoneActions(this).navigateTo(navigation) { message ->
+    main.post { if (active) speak(message) }
+   }
+   true
+  } catch (error: Exception) {
+   speak(error.message ?: "Не удалось перейти к элементу.")
+   true
   }
  }
 
@@ -184,15 +211,24 @@ class DialogueService : Service(), RecognitionListener {
   update(message)
   val engine = tts
   if (ttsReady && engine != null) {
+   val spoken = RussianVoice.spokenText(message)
+   if (spoken.isEmpty()) { resumeListening(); return }
    val id = (++utterance).toString()
    waitingForSpeech = id
-   if (engine.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+   if (engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
     main.postDelayed({
      if (waitingForSpeech == id) { engine.stop(); resumeAfterSpeech(id) }
     }, 40000)
     return
    }
   }
+  update("$message\nОзвучка недоступна. Проверь русский голос в настройках.")
+  resumeListening()
+ }
+
+ private fun voiceFailed(id: String) {
+  if (!active || id != waitingForSpeech) return
+  update("$lastStatus\nНе удалось озвучить ответ. Проверь русский голос в настройках.")
   resumeListening()
  }
 
@@ -234,7 +270,10 @@ class DialogueService : Service(), RecognitionListener {
 
  override fun onDestroy() {
   active = false
+  PhoneAccessibilityService.instance?.cancelClick()
   if (instance === this) instance = null
+  voiceGeneration++
+  voiceSettings.unregisterOnSharedPreferenceChangeListener(voiceSettingsListener)
   main.removeCallbacksAndMessages(null)
   speech?.let { it.cancel(); it.shutdown() }
   recognizer?.close()

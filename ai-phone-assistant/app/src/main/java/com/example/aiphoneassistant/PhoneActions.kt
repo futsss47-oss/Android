@@ -14,15 +14,8 @@ class PhoneActions(private val context: Context) {
   context.startActivity(intent)
  }
  fun openNamedTarget(raw: String): Boolean {
-  val click = Regex("""^(?:в приложении|открой(?: приложение)?)\s+(.+?)\s*,?\s+(?:и\s+)?нажми\s+(?:на\s+)?(?:кнопку\s+)?(.+)$""", RegexOption.IGNORE_CASE).matchEntire(raw.trim())
-  if (click != null) {
-   val name = click.groupValues[1].trim().trimEnd(',')
-   val label = click.groupValues[2].trim().trimEnd('.', '!', '?').trim('«', '»', '"')
-   val app = appMatches(name).singleOrNull()?.component
-    ?: throw IllegalArgumentException("Укажите однозначное название установленного приложения")
-   val service = requireService(PhoneAccessibilityService.instance)
-   startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(app.packageName, app.className))
-   service.clickAfterLaunch(app.packageName, label)
+  ScreenCommand.parse(raw)?.let {
+   navigateTo(it)
    return true
   }
   val match = Regex("""^(?:открой|открыть|запусти)\s+(?:(приложение|сайт)\s+)?(.+)$""", RegexOption.IGNORE_CASE).matchEntire(raw.trim()) ?: return false
@@ -104,6 +97,14 @@ class PhoneActions(private val context: Context) {
   val app = matches.singleOrNull() ?: return false
   launchApp(app)
   return true
+ }
+
+ internal fun navigateTo(command: ScreenCommand, callback: ((String) -> Unit)? = null) {
+  val app = appMatches(command.app).singleOrNull()
+   ?: throw IllegalArgumentException("Не найдено одно приложение «${command.app}».")
+  val service = requireService(PhoneAccessibilityService.instance)
+  if (context is android.app.Activity) launchApp(app) else PhoneActions(service).launchApp(app)
+  service.clickAfterLaunch(app.component.packageName, command.label, callback)
  }
 
  internal fun openTelegramDraft(username: String, message: String) {
