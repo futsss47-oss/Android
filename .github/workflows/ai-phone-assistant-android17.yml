@@ -1,0 +1,42 @@
+name: Verify AI Phone Assistant 0.8.1 on Android 17
+on:
+  push:
+    branches: [feature/ai-phone-assistant-navigation]
+    paths: [.github/workflows/ai-phone-assistant-android17.yml]
+  workflow_dispatch:
+jobs:
+  smoke-launch-android17:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIPhoneAssistant-release-apk
+          path: candidate
+          run-id: 47401148621
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIPhoneAssistant-release-apk
+          path: previous
+          run-id: 47398695547
+          github-token: ${{ github.token }}
+      - name: Enable the hosted runner's emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test release update on Android 17 with 16 KB pages
+        uses: reactivecircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a # v2.37.0
+        with:
+          api-level: '37.0'
+          system-image-api-level: '37.0'
+          target: google_apis_ps16k
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -memory 4096 -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: adb shell getprop ro.build.version.release && adb shell getconf PAGE_SIZE && bash ai-phone-assistant/tests/upgrade-launch.sh
