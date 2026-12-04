@@ -21,6 +21,13 @@ class PhoneAccessibilityService : AccessibilityService() {
   pendingClick = null
  }
 
+ fun foregroundPackage(): String? {
+  val root = rootInActiveWindow ?: return null
+  return try { root.packageName?.toString() } finally { root.recycle() }
+ }
+
+ fun isForeground(targetPackage: String): Boolean = foregroundPackage() == targetPackage
+
  fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null) {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()

@@ -26,6 +26,8 @@ class DialogueService : Service(), RecognitionListener {
   internal var instance: DialogueService? = null
    private set
   internal var observer: (() -> Unit)? = null
+  internal var lastRecognized = ""
+   private set
   internal var lastStatus = ""
    private set
  }
@@ -58,6 +60,7 @@ class DialogueService : Service(), RecognitionListener {
   if (intent?.action == STOP) {
    finish("Диалог завершён")
   } else if (intent?.action == START && !active) {
+   lastRecognized = ""
    try {
     val manager = getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(NotificationChannel(
@@ -132,6 +135,7 @@ class DialogueService : Service(), RecognitionListener {
   if (!active || busy) return
   val text = runCatching { JSONObject(hypothesis ?: "{}").optString("text").trim() }.getOrDefault("")
   if (text.isEmpty()) return
+  lastRecognized = text.take(500)
   if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
     "заверши диалог", "останови диалог", "стоп")) {
    finish("Диалог завершён")
@@ -140,7 +144,20 @@ class DialogueService : Service(), RecognitionListener {
   pending = null
   busy = true
   speech?.setPause(true)
-  update("Ты: $text\nОбрабатываю реплику…")
+  update("Обрабатываю реплику…")
+  val taxiAddress = ScreenCommand.taxiAddress(text)
+  if (taxiAddress != null) {
+   if (PhoneAccessibilityService.instance == null) {
+    pending = AiAction("taxi_open_local", taxiAddress)
+    update("Открываю приложение такси…")
+    if (pending != null) speak("Открой помощник через уведомление, чтобы открыть приложение такси.")
+    return
+   }
+   val message = runCatching { PhoneActions(this).openTaxi(taxiAddress) }
+    .getOrElse { it.message ?: "Не удалось открыть приложение такси." }
+   speak(message)
+   return
+  }
   if (handleScreenCommand(text)) return
   val launch = ScreenCommand.launchTarget(text)
   if (launch != null && PhoneActions(this).appMatches(launch).isNotEmpty()) {
@@ -164,7 +181,7 @@ class DialogueService : Service(), RecognitionListener {
 
  private fun handleScreenCommand(text: String): Boolean {
   return try {
-   val navigation = ScreenCommand.parse(text) ?: return false
+   val navigation = ScreenCommand.parse(text, allowCurrent = true) ?: return false
    PhoneActions(this).navigateTo(navigation) { message ->
     main.post { if (active) speak(message) }
    }
@@ -185,13 +202,15 @@ class DialogueService : Service(), RecognitionListener {
    }
    else -> {
     pending = proposal
-    update("Ты: $text")
+    update("Выполняю команду…")
     if (pending != null) speak("Открой помощник через уведомление, чтобы продолжить действие.")
    }
   }
  }
 
  internal fun takeAction(): AiAction? = pending.also { pending = null }
+
+ internal fun localActionResponse(message: String) { if (active) speak(message) }
 
  internal fun actionResponse(message: String) {
   if (!active) return

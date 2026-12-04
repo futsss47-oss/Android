@@ -78,7 +78,7 @@ class MainActivity : Activity() {
   root.addView(draft)
   heading("Разовая команда", 18f, 16)
   command = EditText(this).apply {
-   hint = "Например: открой Сверхурочные"
+   hint = "Например: нажми Табель в Сверхурочных"
    minLines = 2
    setText(savedInstanceState?.getString("command"))
   }
@@ -122,11 +122,21 @@ class MainActivity : Activity() {
   val service = DialogueService.instance
   dialogue.text = if (service != null) "Остановить диалог" else "Начать диалог"
   sessionLabel.text = if (service != null) "Микрофон активен" else "Микрофон выключен"
-  if (DialogueService.lastStatus.isNotEmpty()) result.text = DialogueService.lastStatus
+  val status = DialogueService.lastStatus
+  if (status.isNotEmpty()) {
+   val heard = DialogueService.lastRecognized
+   result.text = if (heard.isBlank()) status else "Ты: $heard\n$status"
+  }
   val proposal = service?.pending
   draft.visibility = if (proposal?.action == "telegram_draft") android.view.View.VISIBLE else android.view.View.GONE
   if (visible && service != null && proposal != null && proposal.action != "telegram_draft") {
    val action = service.takeAction() ?: return
+   if (action.action == "taxi_open_local") {
+    val message = runCatching { actions.openTaxi(action.argument) }
+     .getOrElse { it.message ?: "Не удалось открыть приложение такси." }
+    service.localActionResponse(message)
+    return
+   }
    val message = try {
     actions.executeAi(action)
     when (action.action) {
@@ -272,6 +282,11 @@ class MainActivity : Activity() {
  }
 
  private fun runScreenNavigation(raw: String): Boolean {
+  val taxi = ScreenCommand.taxiAddress(raw)
+  if (taxi != null) {
+   result.text = actions.openTaxi(taxi)
+   return true
+  }
   val target = ScreenCommand.parse(raw) ?: return false
   result.text = "Ищу «${target.label}» в «${target.app}»…"
   actions.navigateTo(target) { message -> if (!isDestroyed) result.text = message }

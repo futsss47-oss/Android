@@ -61,9 +61,16 @@ class PhoneActions(private val context: Context) {
 
  internal fun appMatches(name: String): List<InstalledApp> {
   val apps = installedApps()
-  val key = spokenKey(name)
+  val original = spokenKey(name)
+  val key = when (original) {
+   "сверхурочных" -> "сверхурочные"
+   "телеграме", "телеграмме", "телеге" -> "телеграм"
+   "ютубе", "ютьюбе" -> "ютуб"
+   "яндекс картах" -> "яндекс карты"
+   else -> original
+  }
   if (key.isEmpty()) return emptyList()
-  val remembered = memory.get(MemoryKind.APPS, key)
+  val remembered = memory.get(MemoryKind.APPS, original) ?: memory.get(MemoryKind.APPS, key)
   if (remembered != null) {
    val matches = apps.filter { it.component.flattenToString() == remembered }
    if (matches.isNotEmpty()) return matches
@@ -100,11 +107,37 @@ class PhoneActions(private val context: Context) {
  }
 
  internal fun navigateTo(command: ScreenCommand, callback: ((String) -> Unit)? = null) {
-  val app = appMatches(command.app).singleOrNull()
-   ?: throw IllegalArgumentException("Не найдено одно приложение «${command.app}».")
   val service = requireService(PhoneAccessibilityService.instance)
-  if (context is android.app.Activity) launchApp(app) else PhoneActions(service).launchApp(app)
-  service.clickAfterLaunch(app.component.packageName, command.label, callback)
+  val targetPackage = if (command.app.isBlank()) {
+   val foreground = service.foregroundPackage()
+   require(foreground != null && foreground != context.packageName &&
+    foreground != "com.android.settings" && !foreground.contains("permissioncontroller") &&
+    installedApps().any { it.component.packageName == foreground }) {
+    "Открой нужное приложение или назови его в команде."
+   }
+   foreground
+  } else {
+   val app = appMatches(command.app).singleOrNull()
+    ?: throw IllegalArgumentException("Не найдено одно приложение «${command.app}».")
+   if (!service.isForeground(app.component.packageName)) {
+    if (context is android.app.Activity) launchApp(app) else PhoneActions(service).launchApp(app)
+   }
+   app.component.packageName
+  }
+  service.clickAfterLaunch(targetPackage, command.label, callback)
+ }
+
+ internal fun openTaxi(address: String): String {
+  val selected = listOf("такси", "яндекс такси", "яндекс го", "yandex go")
+   .firstNotNullOfOrNull { memory.get(MemoryKind.APPS, it) }
+   ?: memory.entries(MemoryKind.APPS).filterKeys { "такси" in it.split(' ') }.values.distinct().singleOrNull()
+  val apps = installedApps()
+  val taxi = if (selected != null) apps.singleOrNull { it.component.flattenToString() == selected }
+   else apps.filter { it.component.packageName == "ru.yandex.taxi" }.distinctBy { it.component.packageName }.singleOrNull()
+  requireNotNull(taxi) { "В «Память → Приложения» сохрани нужное приложение под именем «такси»." }
+  if (context is android.app.Activity) launchApp(taxi) else PhoneActions(requireService(PhoneAccessibilityService.instance)).launchApp(taxi)
+  return if (address.isBlank()) "Открыто «${taxi.label}». Проверь маршрут и подтверди заказ сам."
+   else "Открыто «${taxi.label}». Адрес из команды: $address. Выбери точку на маршруте в приложении. Заказ не отправлен."
  }
 
  internal fun openTelegramDraft(username: String, message: String) {

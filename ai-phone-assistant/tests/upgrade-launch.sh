@@ -3,6 +3,7 @@ set -euo pipefail
 
 app=com.example.aiphoneassistant
 component="$app/.MainActivity"
+expected_version="${EXPECTED_VERSION:-0.8.1}"
 
 launch_and_dump() {
   local name=$1
@@ -20,11 +21,11 @@ adb install -r previous/app-release.apk
 # The previous launch may crash; show its log but continue with the upgrade.
 launch_and_dump previous || true
 adb install -r candidate/app-release.apk
-[[ $(adb shell dumpsys package "$app" | grep -m1 'versionName=' | tr -d '\r') == *'versionName=0.8.1' ]]
+[[ $(adb shell dumpsys package "$app" | grep -m1 'versionName=' | tr -d '\r') == *"versionName=$expected_version" ]]
 launch_and_dump candidate
 grep -q 'text="AI Phone Assistant"' candidate.xml
 grep -q 'text="Начать диалог"' candidate.xml
 adb shell input keyevent KEYCODE_HOME
 launch_and_dump cold-restart
 grep -q 'text="Начать диалог"' cold-restart.xml
-echo 'Launch and cold restart passed after upgrade, without uninstalling 0.8.'
+echo 'Launch and cold restart passed after upgrade, without uninstalling the previous build.'
