@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+const source = await readFile(new URL('../deepseek-proxy/worker.js', import.meta.url));
+const { default: worker } = await import('data:text/javascript;base64,' + source.toString('base64'));
+const env = { ASSISTANT_ACCESS_TOKEN:'fixture', DEEPSEEK_API_KEY:'mock' };
+const apps = [
+ {id:0,name:'Wildberries'}, {id:1,name:'Ozon'}, {id:2,name:'Яндекс Карты'},
+ {id:3,name:'Google Maps'}, {id:4,name:'Сверхурочные'}, {id:5,name:'Яндекс Go'}
+];
+let model, sent, calls = 0;
+globalThis.fetch = async (_url, request) => {
+ ++calls;
+ sent = JSON.parse(request.body);
+ return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(model)}}]});
+};
+const call = (body, token = 'fixture') => worker.fetch(new Request('https://fixture.test/command',{method:'POST',
+ headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}),env);
+const plan = (command,current = null) => ({protocol:2,command,apps,current,history:[]});
+async function expect(command, mocked, output, current) {
+ model = mocked;
+ const response = await call(plan(command,current));
+ assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{protocol:2,action:output.action,app_id:null,target:'',value:'',reply:'',...output});
+ assert.equal(JSON.parse(sent.messages.at(-1).content).command,command);
+}
+await expect('Открой Вайлдберриз',{action:'open_app',app_id:0},{action:'open_app',app_id:0});
+await expect('Открой звон',{action:'reply',reply:'Открыть Ozon?'},{action:'reply',reply:'Открыть Ozon?'});
+await expect('Нажми Табель',{action:'click',app_id:4,target:'Табель'},{action:'click',app_id:4,target:'Табель'},4);
+await expect('В Яндекс Картах построй маршрут до тестового адреса',
+ {action:'route',app_id:2,value:'Тестовая, 1'},{action:'route',app_id:2,value:'Тестовая, 1'});
+await expect('Вызови такси до Тестовой 1',{action:'taxi',value:'Тестовая, 1'},{action:'taxi',value:'Тестовая, 1'});
+await expect('Набери текст в поле Поиск',{action:'fill',app_id:1,target:'Поиск',value:'текст'},{action:'fill',app_id:1,target:'Поиск',value:'текст'},1);
+const before = calls;
+assert.equal((await call({...plan('test'),apps:[{id:0,name:'a'},{id:0,name:'b'}]})).status,400);
+assert.equal((await call(plan('test'),'wrong')).status,401);
+assert.equal(calls,before);
+model = {action:'open_app',app_id:1000};
+assert.equal((await call(plan('test'))).status,502);
+model = {action:'send_message',app_id:0,value:'text'};
+assert.equal((await call(plan('test'))).status,502);
+model = {action:'open_app',argument:'youtube',reply:''};
+const legacy = await call({command:'Открой YouTube'});
+assert.equal(legacy.status,200);
+assert.deepEqual(await legacy.json(),model);
+console.log('Worker v2: 11 mock/protocol checks passed (not live DeepSeek).');

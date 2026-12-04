@@ -51,6 +51,11 @@ internal data class ScreenCommand(val app: String, val label: String) {
   fun launchTarget(raw: String): String? = launcher.matchEntire(withoutCourtesy(raw))?.groupValues?.get(1)?.let(::clean)
   fun key(value: String): String = value.lowercase(Locale.ROOT).replace('ё', 'е')
    .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+  fun isDraftField(value: String): Boolean {
+   val field = key(value)
+   return field.length in 1..120 && !Regex("парол|password|passcode|security code|verification|одноразов|код|pin|cvv|cvc|номер карт|card number|платеж|payment|сумм")
+    .containsMatchIn(field)
+  }
   fun isNavigationLabel(value: String): Boolean = key(value).isNotBlank() && !risky.containsMatchIn(key(value))
  }
 }

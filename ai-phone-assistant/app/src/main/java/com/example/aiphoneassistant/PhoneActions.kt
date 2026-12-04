@@ -52,6 +52,76 @@ class PhoneActions(private val context: Context) {
   }.distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
  }
 
+ internal fun voiceCatalog(): VoiceCatalog {
+  val current = PhoneAccessibilityService.instance?.foregroundPackage()
+  val installed = installedApps().filter { it.component.packageName != context.packageName &&
+   it.label.isNotBlank() && !it.component.packageName.contains("permissioncontroller") &&
+   it.component.packageName != "com.android.settings" }.distinctBy { it.component.packageName }
+  // Send labels and temporary numeric IDs only. Keep package names and any screen content local.
+  val priority = installed.firstOrNull { it.component.packageName == current }
+  val apps = (listOfNotNull(priority) + installed.filter { it != priority }).take(200)
+  return VoiceCatalog(apps, if (priority == null) null else 0)
+ }
+
+ internal fun executeVoice(plan: VoicePlan, callback: (String) -> Unit) {
+  val selected = plan.app
+  if (selected != null) require(installedApps().any { it.component == selected.component }) {
+   "Приложение «${selected.label}» больше не установлено."
+  }
+  val accessibility = PhoneAccessibilityService.instance
+  fun startScreen(app: InstalledApp): PhoneAccessibilityService {
+   val service = requireService(accessibility)
+   if (!service.isForeground(app.component.packageName)) PhoneActions(service).launchApp(app)
+   return service
+  }
+  when (plan.action) {
+   "open_app" -> {
+    val app = requireNotNull(selected)
+    val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
+    launcher.launchApp(app)
+    callback("Открываю «${app.label}».")
+   }
+   "click" -> {
+    val app = requireNotNull(selected)
+    require(ScreenCommand.isNavigationLabel(plan.target)) { "Эту кнопку нужно нажать вручную." }
+    startScreen(app).clickAfterLaunch(app.component.packageName, plan.target, callback)
+   }
+   "fill" -> {
+    val app = requireNotNull(selected)
+    require(ScreenCommand.isDraftField(plan.target)) { "Это поле нужно заполнить вручную." }
+    startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback)
+   }
+   "taxi" -> {
+    val app = selected ?: taxiApp()
+    val service = startScreen(app)
+    service.fillAfterLaunch(app.component.packageName,
+     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), plan.value, callback)
+   }
+   "route" -> {
+    val app = requireNotNull(selected)
+    val pkg = app.component.packageName
+    val link = when (pkg) {
+     "ru.yandex.yandexmaps" -> Uri.parse("https://yandex.ru/maps/").buildUpon()
+      .appendQueryParameter("mode","routes").appendQueryParameter("rtext", plan.target + "~" + plan.value).build()
+     "com.google.android.apps.maps" -> Uri.parse("https://www.google.com/maps/dir/").buildUpon()
+      .appendQueryParameter("api","1").appendQueryParameter("destination", plan.value).apply {
+       if (plan.target.isNotBlank()) appendQueryParameter("origin", plan.target)
+      }.build()
+     else -> throw IllegalArgumentException("Построение маршрута в «${app.label}» пока не поддерживается.")
+    }
+    val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
+    launcher.startActivity(Intent(Intent.ACTION_VIEW, link).setPackage(pkg))
+    callback("Передал адрес в «${app.label}». Проверь маршрут на экране.")
+   }
+   "reply" -> callback(plan.reply)
+   "back","home","scroll_up","scroll_down" -> {
+    executeAi(AiAction(plan.action,""))
+    callback(AiAction(plan.action,"").describe())
+   }
+   else -> error("Недопустимое действие")
+  }
+ }
+
  internal fun appLabel(component: String): String =
   installedApps().firstOrNull { it.component.flattenToString() == component }?.label ?: component.substringBefore('/')
 
@@ -127,14 +197,18 @@ class PhoneActions(private val context: Context) {
   service.clickAfterLaunch(targetPackage, command.label, callback)
  }
 
- internal fun openTaxi(address: String): String {
+ private fun taxiApp(): InstalledApp {
   val selected = listOf("такси", "яндекс такси", "яндекс го", "yandex go")
    .firstNotNullOfOrNull { memory.get(MemoryKind.APPS, it) }
    ?: memory.entries(MemoryKind.APPS).filterKeys { "такси" in it.split(' ') }.values.distinct().singleOrNull()
   val apps = installedApps()
   val taxi = if (selected != null) apps.singleOrNull { it.component.flattenToString() == selected }
    else apps.filter { it.component.packageName == "ru.yandex.taxi" }.distinctBy { it.component.packageName }.singleOrNull()
-  requireNotNull(taxi) { "В «Память → Приложения» сохрани нужное приложение под именем «такси»." }
+  return requireNotNull(taxi) { "В «Память → Приложения» сохрани нужное приложение под именем «такси»." }
+ }
+
+ internal fun openTaxi(address: String): String {
+  val taxi = taxiApp()
   if (context is android.app.Activity) launchApp(taxi) else PhoneActions(requireService(PhoneAccessibilityService.instance)).launchApp(taxi)
   return if (address.isBlank()) "Открыто «${taxi.label}». Проверь маршрут и подтверди заказ сам."
    else "Открыто «${taxi.label}». Адрес из команды: $address. Выбери точку на маршруте в приложении. Заказ не отправлен."

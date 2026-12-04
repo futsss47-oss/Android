@@ -67,6 +67,102 @@ class PhoneAccessibilityService : AccessibilityService() {
   handler.postDelayed(click, 250)
  }
 
+ private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
+
+ internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String, callback: (String) -> Unit) {
+  require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length in 1..500)
+  cancelClick()
+  val keys = labels.map(ScreenCommand::key).toSet()
+  val deadline = android.os.SystemClock.elapsedRealtime() + 6000
+  val isDestination = keys == destinationFields.toSet()
+  fun finish(message: String) {
+   cancelClick()
+   notifyUser(message)
+   callback(message)
+  }
+  val task = object : Runnable {
+   var targetSeen = false
+   var destinationOpened = false
+   override fun run() {
+    val root = rootInActiveWindow
+    if (root != null) {
+     try {
+      val pkg = root.packageName?.toString()
+      if (pkg == targetPackage) {
+       targetSeen = true
+       val alt = if (destinationOpened) keys + setOf("поиск адреса", "введите адрес") else keys
+       when (setDraft(root, targetPackage, alt, value)) {
+        ClickResult.CLICKED -> {
+         finish(if (isDestination) "Ввёл адрес назначения. Проверь подсказку и подтверди поездку сам."
+          else "Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
+         return
+        }
+        ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
+        ClickResult.NOT_READY -> Unit
+       }
+       if (isDestination && !destinationOpened) {
+        for (label in keys) {
+         when (findAndClick(root, targetPackage, label)) {
+          ClickResult.CLICKED -> { destinationOpened = true; break }
+          ClickResult.AMBIGUOUS -> { finish("Не могу однозначно выбрать поле «Куда»."); return }
+          ClickResult.NOT_READY -> Unit
+         }
+        }
+       }
+      } else if (targetSeen) {
+       finish("Ввод отменён: приложение на экране сменилось.")
+       return
+      }
+     } finally { root.recycle() }
+    }
+    if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
+    else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
+   }
+  }
+  pendingClick = task
+  handler.postDelayed(task, 250)
+ }
+
+ private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String): ClickResult {
+  val matches = mutableListOf<AccessibilityNodeInfo>()
+  var visited = 0
+  var incomplete = false
+  fun collect(node: AccessibilityNodeInfo, depth: Int) {
+   if (matches.size > 1 || incomplete || !node.isVisibleToUser ||
+    node.packageName?.toString() != targetPackage) return
+   if (++visited > 500 || depth > 30) { incomplete = true; return }
+   val labeledBy = node.labeledBy
+   val names = try { listOf(node.hintText, node.contentDescription, labeledBy?.text).mapNotNull {
+    it?.toString()?.takeIf(String::isNotBlank)
+   } } finally { labeledBy?.recycle() }
+   if (node.isEditable && !node.isPassword && node.isEnabled &&
+    (node.inputType and android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT &&
+    names.any { ScreenCommand.key(it) in labels } && names.all(ScreenCommand::isDraftField)
+   ) matches.add(AccessibilityNodeInfo.obtain(node))
+   for (i in 0 until node.childCount) {
+    if (matches.size > 1 || incomplete) break
+    val child = node.getChild(i) ?: continue
+    try { collect(child, depth + 1) } finally { child.recycle() }
+   }
+  }
+  try {
+   collect(root, 0)
+   if (matches.size > 1 || incomplete) return ClickResult.AMBIGUOUS
+   val field = matches.singleOrNull() ?: return ClickResult.NOT_READY
+   val foreground = rootInActiveWindow
+   try {
+    if (foreground == null || foreground.packageName?.toString() != targetPackage ||
+     foreground.windowId != root.windowId || !field.refresh() || !field.isEditable ||
+     field.isPassword || !field.isVisibleToUser || !field.isEnabled) return ClickResult.NOT_READY
+    val args = android.os.Bundle().apply {
+     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+    }
+    return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+     ClickResult.CLICKED else ClickResult.NOT_READY
+   } finally { foreground?.recycle() }
+  } finally { matches.forEach { it.recycle() } }
+ }
+
  private enum class ClickResult { CLICKED, AMBIGUOUS, NOT_READY }
 
  /** Traverse only the foreground application's visible node tree. Never export its contents. */

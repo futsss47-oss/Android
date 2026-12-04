@@ -53,7 +53,7 @@ class ConnectionSettingsActivity : Activity() {
    status.text = "Проверяем ответ DeepSeek…"
    thread {
     val message = try {
-     DeepSeekClient.parse(address, accessToken, "Открой YouTube")
+     DeepSeekClient.plan(address, accessToken, "Ответь: подключение работает", emptyList(), VoiceCatalog(emptyList(), null))
      "Worker и DeepSeek отвечают"
     } catch (e: Exception) {
      e.message ?: "Ошибка подключения"

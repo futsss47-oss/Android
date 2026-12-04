@@ -50,6 +50,8 @@ class DialogueService : Service(), RecognitionListener {
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
+ internal var pendingPlan: VoicePlan? = null
+  private set
  private var active = false
  internal var pending: AiAction? = null
   private set
@@ -142,34 +144,19 @@ class DialogueService : Service(), RecognitionListener {
    return
   }
   pending = null
+  pendingPlan = null
   busy = true
   speech?.setPause(true)
-  update("Обрабатываю реплику…")
-  val taxiAddress = ScreenCommand.taxiAddress(text)
-  if (taxiAddress != null) {
-   if (PhoneAccessibilityService.instance == null) {
-    pending = AiAction("taxi_open_local", taxiAddress)
-    update("Открываю приложение такси…")
-    if (pending != null) speak("Открой помощник через уведомление, чтобы открыть приложение такси.")
-    return
-   }
-   val message = runCatching { PhoneActions(this).openTaxi(taxiAddress) }
-    .getOrElse { it.message ?: "Не удалось открыть приложение такси." }
-   speak(message)
-   return
-  }
-  if (handleScreenCommand(text)) return
-  val launch = ScreenCommand.launchTarget(text)
-  if (launch != null && PhoneActions(this).appMatches(launch).isNotEmpty()) {
-   propose(text, AiAction("open_app", launch))
-   return
-  }
-  val preferences = getSharedPreferences("ai_proxy", MODE_PRIVATE)
-  val url = preferences.getString("url", "").orEmpty()
-  val token = preferences.getString("token", "").orEmpty()
+  update("DeepSeek разбирает команду…")
+  val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
+  val url = prefs.getString("url", "").orEmpty()
+  val token = prefs.getString("token", "").orEmpty()
   val context = history.toList()
   thread {
-   val result = runCatching { DeepSeekClient.dialogue(url, token, text.take(500), context) }
+   val result = runCatching {
+    val catalog = PhoneActions(this).voiceCatalog()
+    DeepSeekClient.plan(url, token, text, context, catalog)
+   }
    main.post {
     if (!active) return@post
     result.fold({ propose(text, it) }, {
@@ -179,38 +166,33 @@ class DialogueService : Service(), RecognitionListener {
   }
  }
 
- private fun handleScreenCommand(text: String): Boolean {
-  return try {
-   val navigation = ScreenCommand.parse(text, allowCurrent = true) ?: return false
-   PhoneActions(this).navigateTo(navigation) { message ->
-    main.post { if (active) speak(message) }
-   }
-   true
-  } catch (error: Exception) {
-   speak(error.message ?: "Не удалось перейти к элементу.")
-   true
-  }
- }
-
- private fun propose(text: String, proposal: AiAction) {
+ private fun propose(text: String, plan: VoicePlan) {
   pendingText = text
-  when (proposal.action) {
-   "reply", "unknown" -> respond(text, proposal.reply.ifBlank { "Уточни, пожалуйста, что нужно сделать." })
+  when (plan.action) {
+   "reply" -> respond(text, plan.reply)
    "telegram_draft" -> {
-    pending = proposal
-    respond(text, "Черновик для «${proposal.argument}»: ${proposal.reply}. Проверь его в помощнике.")
+    pending = plan.draft()
+    respond(text, "Подготовил черновик для «${plan.target}». Проверь его в помощнике.")
    }
    else -> {
-    pending = proposal
-    update("Выполняю команду…")
-    if (pending != null) speak("Открой помощник через уведомление, чтобы продолжить действие.")
+    if (PhoneAccessibilityService.instance != null) {
+     executePlan(PhoneActions(this), plan)
+    } else {
+     pendingPlan = plan
+     update("Выполняю команду DeepSeek…")
+     if (pendingPlan != null) speak("Открой помощник через уведомление, чтобы продолжить.")
+    }
    }
   }
  }
 
+ internal fun takePlan(): VoicePlan? = pendingPlan.also { pendingPlan = null }
  internal fun takeAction(): AiAction? = pending.also { pending = null }
 
- internal fun localActionResponse(message: String) { if (active) speak(message) }
+ internal fun executePlan(actions: PhoneActions, plan: VoicePlan) {
+  try { actions.executeVoice(plan) { message -> if (active) actionResponse(message) } }
+  catch (error: Exception) { actionResponse("Не удалось выполнить. ${error.message.orEmpty()}") }
+ }
 
  internal fun actionResponse(message: String) {
   if (!active) return
@@ -219,7 +201,7 @@ class DialogueService : Service(), RecognitionListener {
 
  private fun respond(text: String, reply: String) {
   history += DialogueTurn("user", text)
-  history += DialogueTurn("assistant", reply)
+  history += DialogueTurn("assistant", reply.take(500))
   while (history.size > 8) history.removeAt(0)
   speak(reply)
  }

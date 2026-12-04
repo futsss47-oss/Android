@@ -22,13 +22,42 @@ data class AiAction(val action: String, val argument: String, val reply: String 
 internal data class DialogueTurn(val role: String, val content: String)
 
 object DeepSeekClient {
- fun parse(base: String, token: String, command: String): AiAction =
-  request(base, token, command, null)
+ internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
+  catalog: VoiceCatalog): VoicePlan {
+  require(command.length in 1..500) { "Команда должна содержать не больше 500 символов." }
+  val apps = JSONArray()
+  catalog.apps.forEachIndexed { i, app ->
+   apps.put(JSONObject().put("id", i).put("name", app.label.take(72)))
+  }
+  val context = JSONArray()
+  history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
+  val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
+   .put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+  val obj = request(base, token, input)
+  require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
+  val action = obj.getString("action")
+  require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down"))
+  val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
+   ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))
+  val words = ScreenCommand.key(command)
+  if (action in setOf("open_app","route") && app != null &&
+   Regex("""\b(?:яндекс\s+карт[а-я]*|yandex\s+maps)\b""").containsMatchIn(words)) {
+   require(app.component.packageName == "ru.yandex.yandexmaps") {
+    "Ты назвал Яндекс Карты. Открывать другое приложение вместо них не буду."
+   }
+  }
+  val target = obj.optString("target", "").trim()
+  val value = obj.optString("value", "").trim()
+  val reply = obj.optString("reply", "").trim()
+  require(target.length <= 180 && value.length <= 500 && reply.length <= 500)
+  require(action !in setOf("open_app","click","fill","route") || app != null)
+  require(action !in setOf("click","fill","telegram_draft") || target.isNotBlank())
+  require(action !in setOf("fill","route","taxi","telegram_draft") || value.isNotBlank())
+  require(action != "reply" || reply.isNotBlank())
+  return VoicePlan(action, app, target, value, reply)
+ }
 
- internal fun dialogue(base: String, token: String, command: String, history: List<DialogueTurn>): AiAction =
-  request(base, token, command, history)
-
- private fun request(base: String, token: String, command: String, history: List<DialogueTurn>?): AiAction {
+ private fun request(base: String, token: String, input: JSONObject): JSONObject {
   val uri = android.net.Uri.parse(base.trim())
   require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.encodedAuthority?.contains("@") != true && uri.query == null && uri.fragment == null) { "Нужен HTTPS-адрес сервера" }
   require(token.isNotBlank()) { "Введите токен доступа к серверу" }
@@ -43,12 +72,6 @@ object DeepSeekClient {
    instanceFollowRedirects = false
   }
   try {
-   val input = JSONObject().put("command", command)
-   if (history != null) {
-    val context = JSONArray()
-    history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
-    input.put("history", context)
-   }
    val payload = input.toString().toByteArray(Charsets.UTF_8)
    connection.outputStream.use { it.write(payload) }
    val status = connection.responseCode
@@ -60,17 +83,16 @@ object DeepSeekClient {
     else -> "Сервер ответил: $status"
    })
    val response = connection.inputStream.bufferedReader().use { it.readText() }
-   val obj = JSONObject(response)
-   val action = obj.getString("action")
-   val arg = obj.optString("argument", "")
-   require(action in setOf("open_app","open_maps","open_2gis","settings","back","home","scroll_down","scroll_up","unknown","reply","telegram_draft")) { "Недопустимое действие" }
-   require(arg.length <= 180) { "Слишком длинный аргумент" }
-
-   if (action == "settings") require(arg in setOf("general","bluetooth","wifi"))
-   val reply = obj.optString("reply", "")
-   require(reply.length <= 500) { "Слишком длинный ответ" }
-   if (action == "telegram_draft") require(arg.isNotBlank() && reply.isNotBlank()) { "Нет получателя или текста сообщения" }
-   return AiAction(action, arg, reply)
+   return JSONObject(response)
   } finally { connection.disconnect() }
  }
+}
+
+
+internal data class VoiceCatalog(val apps: List<PhoneActions.InstalledApp>, val current: Int?)
+internal data class VoicePlan(
+ val action: String, val app: PhoneActions.InstalledApp?, val target: String,
+ val value: String, val reply: String
+) {
+ fun draft(): AiAction = AiAction("telegram_draft", target, value)
 }

@@ -83,6 +83,9 @@ class MainActivity : Activity() {
    setText(savedInstanceState?.getString("command"))
   }
   root.addView(command)
+  root.addView(TextView(this).apply {
+   text = "DeepSeek получает текст команды и названия приложений. Скриншоты не отправляются."
+  })
   addButton("Выполнить через DeepSeek") { askDeepSeek() }
   addButton("Выполнить без ИИ") { runCommand(command.text.toString()) }
   addButton("Диктовать текст") { recognizeSpeech(speechRequest) }
@@ -129,31 +132,22 @@ class MainActivity : Activity() {
   }
   val proposal = service?.pending
   draft.visibility = if (proposal?.action == "telegram_draft") android.view.View.VISIBLE else android.view.View.GONE
-  if (visible && service != null && proposal != null && proposal.action != "telegram_draft") {
-   val action = service.takeAction() ?: return
-   if (action.action == "taxi_open_local") {
-    val message = runCatching { actions.openTaxi(action.argument) }
-     .getOrElse { it.message ?: "Не удалось открыть приложение такси." }
-    service.localActionResponse(message)
-    return
-   }
-   val message = try {
-    actions.executeAi(action)
-    when (action.action) {
-     "open_app" -> "Приложение: ${action.argument}"
-     else -> action.describe()
-    }
-   } catch (error: Exception) {
-    "Не удалось выполнить. ${error.message.orEmpty()}"
-   }
-   service.actionResponse(message)
-  }
+  if (visible && service != null) service.takePlan()?.let { service.executePlan(actions, it) }
  }
 
  private fun confirmDraft() {
   val service = DialogueService.instance ?: return
   val proposal = service.pending ?: return
   if (proposal.action != "telegram_draft") return
+  showDraft(proposal) {
+   if (DialogueService.instance === service && service.pending === proposal) {
+    service.takeAction()
+    service.actionResponse("Черновик передан в Telegram")
+   }
+  }
+ }
+
+ private fun showDraft(proposal: AiAction, done: () -> Unit) {
   val recipient = (memory.get(MemoryKind.CONTACTS, proposal.argument) ?: proposal.argument).trim()
   if (!recipient.startsWith("@")) {
    result.text = "Сохрани @username для «${proposal.argument}» в разделе «Память»."
@@ -162,11 +156,9 @@ class MainActivity : Activity() {
   AlertDialog.Builder(this).setTitle("Черновик для $recipient")
    .setMessage(proposal.reply)
    .setPositiveButton("Открыть в Telegram") { _, _ ->
-    if (DialogueService.instance !== service || service.pending !== proposal) return@setPositiveButton
     try {
      actions.openTelegramDraft(recipient.removePrefix("@"), proposal.reply)
-     service.takeAction()
-     service.actionResponse("Черновик передан в Telegram")
+     done()
     } catch (error: Exception) {
      result.text = error.message ?: "Не удалось открыть Telegram"
     }
@@ -226,10 +218,6 @@ class MainActivity : Activity() {
   if (aiBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
-  try {
-   if (runScreenNavigation(text)) return
-   if (actions.openNamedTarget(text)) { result.text = "Команда: $text"; return }
-  } catch (error: Exception) { result.text = error.message; return }
   val request = ++requestId
   val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
   val url = prefs.getString("url", "").orEmpty()
@@ -237,18 +225,18 @@ class MainActivity : Activity() {
   aiBusy = true
   result.text = "DeepSeek обрабатывает команду…"
   thread {
-   val proposal = runCatching { DeepSeekClient.parse(url, token, text) }
+   val proposal = runCatching { DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog()) }
    runOnUiThread {
     if (isFinishing || isDestroyed || request != requestId) return@runOnUiThread
     aiBusy = false
-    result.text = try {
-     val action = proposal.getOrThrow()
-     if (action.action == "unknown") "Не удалось распознать команду"
-     else {
-      actions.executeAi(action)
-      action.describe()
+    try {
+     val plan = proposal.getOrThrow()
+     if (plan.action == "telegram_draft") {
+      showDraft(plan.draft()) { result.text = "Черновик передан в Telegram. Сообщение не отправлено." }
+     } else {
+      actions.executeVoice(plan) { reply -> if (!isDestroyed) result.text = "Ты: $text\nDeepSeek: $reply" }
      }
-    } catch (error: Exception) { "Не удалось выполнить. ${error.message.orEmpty()}" }
+    } catch (error: Exception) { result.text = "Ты: $text\nНе удалось выполнить. ${error.message.orEmpty()}" }
    }
   }
  }
