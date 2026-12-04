@@ -81,7 +81,7 @@ class MainActivity : Activity() {
   transcript.addView(label("Что происходит", 17f, textColor, true))
   result = label("Начни диалог или введи команду.", 15f).apply {
    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-   textIsSelectable = true
+   setTextIsSelectable(true)
    setLineSpacing(dp(2).toFloat(), 1f)
   }
   transcript.addView(result, spaced(top = 8))
