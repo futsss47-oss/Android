@@ -38,5 +38,6 @@ jobs:
           target: google_apis_ps16k
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -memory 4096 -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disk-size: 6G
+          emulator-options: -no-window -memory 4096 -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: adb shell getprop ro.build.version.release && adb shell getconf PAGE_SIZE && bash ai-phone-assistant/tests/upgrade-launch.sh
