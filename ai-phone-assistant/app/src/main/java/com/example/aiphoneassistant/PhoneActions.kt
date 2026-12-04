@@ -100,9 +100,15 @@ class PhoneActions(private val context: Context) {
    "route" -> {
     val app = requireNotNull(selected)
     val pkg = app.component.packageName
+    if (pkg == "ru.yandex.yandexmaps" && plan.target.isBlank()) {
+     startScreen(app).fillAfterLaunch(pkg,
+      listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"),
+      plan.value, callback, mapRoute = true)
+     return
+    }
     val link = when (pkg) {
-     "ru.yandex.yandexmaps" -> Uri.parse("https://yandex.ru/maps/").buildUpon()
-      .appendQueryParameter("mode","routes").appendQueryParameter("rtext", plan.target + "~" + plan.value).build()
+     "ru.yandex.yandexmaps" -> throw IllegalArgumentException(
+      "Пока умею открывать маршрут от текущего местоположения. Отдельный адрес отправления введи в Яндекс Картах.")
      "com.google.android.apps.maps" -> Uri.parse("https://www.google.com/maps/dir/").buildUpon()
       .appendQueryParameter("api","1").appendQueryParameter("destination", plan.value).apply {
        if (plan.target.isNotBlank()) appendQueryParameter("origin", plan.target)

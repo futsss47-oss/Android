@@ -69,11 +69,12 @@ class PhoneAccessibilityService : AccessibilityService() {
 
  private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
 
- internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String, callback: (String) -> Unit) {
+ internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String,
+  callback: (String) -> Unit, mapRoute: Boolean = false) {
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length in 1..500)
   cancelClick()
   val keys = labels.map(ScreenCommand::key).toSet()
-  val deadline = android.os.SystemClock.elapsedRealtime() + 6000
+  val deadline = android.os.SystemClock.elapsedRealtime() + if (mapRoute) 9500 else 6000
   val isDestination = keys == destinationFields.toSet()
   fun finish(message: String) {
    cancelClick()
@@ -83,6 +84,8 @@ class PhoneAccessibilityService : AccessibilityService() {
   val task = object : Runnable {
    var targetSeen = false
    var destinationOpened = false
+   var routeOpened = false
+   var destinationFilled = false
    override fun run() {
     val root = rootInActiveWindow
     if (root != null) {
@@ -91,8 +94,19 @@ class PhoneAccessibilityService : AccessibilityService() {
       if (pkg == targetPackage) {
        targetSeen = true
        val alt = if (destinationOpened) keys + setOf("поиск адреса", "введите адрес") else keys
-       when (setDraft(root, targetPackage, alt, value)) {
+       if (destinationFilled) {
+        when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
+         ClickResult.CLICKED -> { finish("Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
+         ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант в Яндекс Картах."); return }
+         ClickResult.NOT_READY -> Unit
+        }
+       } else when (setDraft(root, targetPackage, alt, value)) {
         ClickResult.CLICKED -> {
+         if (mapRoute) {
+          destinationFilled = true
+          handler.postDelayed(this, 250)
+          return
+         }
          finish(if (isDestination) "Ввёл адрес назначения. Проверь подсказку и подтверди поездку сам."
           else "Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
          return
@@ -100,11 +114,20 @@ class PhoneAccessibilityService : AccessibilityService() {
         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
         ClickResult.NOT_READY -> Unit
        }
-       if (isDestination && !destinationOpened) {
+       if (!destinationFilled && isDestination && !destinationOpened) {
         for (label in keys) {
          when (findAndClick(root, targetPackage, label)) {
           ClickResult.CLICKED -> { destinationOpened = true; break }
           ClickResult.AMBIGUOUS -> { finish("Не могу однозначно выбрать поле «Куда»."); return }
+          ClickResult.NOT_READY -> Unit
+         }
+        }
+       }
+       if (mapRoute && !destinationFilled && !destinationOpened && !routeOpened) {
+        for (label in listOf("маршруты", "маршрут", "построить маршрут")) {
+         when (findAndClick(root, targetPackage, label)) {
+          ClickResult.CLICKED -> { routeOpened = true; break }
+          ClickResult.AMBIGUOUS -> { finish("Не могу однозначно выбрать кнопку маршрутов."); return }
           ClickResult.NOT_READY -> Unit
          }
         }
@@ -116,6 +139,7 @@ class PhoneAccessibilityService : AccessibilityService() {
      } finally { root.recycle() }
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
+    else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант в Яндекс Картах.")
     else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
    }
   }
@@ -136,7 +160,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     it?.toString()?.takeIf(String::isNotBlank)
    } } finally { labeledBy?.recycle() }
    if (node.isEditable && !node.isPassword && node.isEnabled &&
-    (node.inputType and android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT &&
+    (node.inputType and android.text.InputType.TYPE_MASK_CLASS) in setOf(android.text.InputType.TYPE_NULL, android.text.InputType.TYPE_CLASS_TEXT) &&
+    node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } &&
     names.any { ScreenCommand.key(it) in labels } && names.all(ScreenCommand::isDraftField)
    ) matches.add(AccessibilityNodeInfo.obtain(node))
    for (i in 0 until node.childCount) {
