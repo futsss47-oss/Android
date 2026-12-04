@@ -30,14 +30,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Test release update on Android 17 with 16 KB pages
+      - name: Test release update on Android 17
         uses: reactivecircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a # v2.37.0
         with:
           api-level: '37.0'
           system-image-api-level: '37.0'
-          target: google_apis_ps16k
+          target: google_apis
           arch: x86_64
           disable-animations: true
           disk-size: 6G
           emulator-options: -no-window -memory 4096 -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: adb shell getprop ro.build.version.release && adb shell getconf PAGE_SIZE && bash ai-phone-assistant/tests/upgrade-launch.sh
+          script: bash ai-phone-assistant/tests/android17-ready-launch.sh

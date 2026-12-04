@@ -16,7 +16,7 @@ launch_and_dump() {
   adb pull "/sdcard/$name.xml" "$name.xml"
 }
 
-adb install previous/app-release.apk
+adb install -r previous/app-release.apk
 # The previous launch may crash; show its log but continue with the upgrade.
 launch_and_dump previous || true
 adb install -r candidate/app-release.apk
