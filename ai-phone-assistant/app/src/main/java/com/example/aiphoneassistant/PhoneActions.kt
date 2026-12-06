@@ -93,9 +93,10 @@ class PhoneActions(private val context: Context) {
    }
    "taxi" -> {
     val app = selected ?: taxiApp()
+    require(plan.value.isNotBlank() || app.component.packageName == "ru.yandex.taxi") { "Назови адрес назначения." }
     val service = startScreen(app)
     service.fillAfterLaunch(app.component.packageName,
-     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), plan.value, callback)
+     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), plan.value, callback, taxi = app.component.packageName == "ru.yandex.taxi")
    }
    "route" -> {
     val app = requireNotNull(selected)

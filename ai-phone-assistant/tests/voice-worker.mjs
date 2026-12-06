@@ -30,6 +30,14 @@ await expect('В Яндекс Картах построй маршрут до т
  {action:'route',app_id:2,value:'Тестовая, 1'},{action:'route',app_id:2,value:'Тестовая, 1'});
 await expect('Вызови такси до Тестовой 1',{action:'taxi',value:'Тестовая, 1'},{action:'taxi',value:'Тестовая, 1'});
 await expect('Набери текст в поле Поиск',{action:'fill',app_id:1,target:'Поиск',value:'текст'},{action:'fill',app_id:1,target:'Поиск',value:'текст'},1);
+await expect('Вызови такси на Вологодскую 11',
+ {action:'taxi',value:'Вологодская улица, 11'},{action:'taxi',value:'Вологодская улица, 11'});
+assert.match(sent.messages[0].content, /Leave pickup to the taxi app's GPS/);
+model = {action:'taxi',value:''};
+assert.equal((await call(plan('Вызови такси'))).status,502);
+const taxiOpen = await call({...plan('Вызови такси'),taxi_navigation:true});
+assert.equal(taxiOpen.status,200);
+assert.equal((await taxiOpen.json()).action,'taxi');
 const before = calls;
 assert.equal((await call({...plan('test'),apps:[{id:0,name:'a'},{id:0,name:'b'}]})).status,400);
 assert.equal((await call(plan('test'),'wrong')).status,401);
@@ -42,4 +50,4 @@ model = {action:'open_app',argument:'youtube',reply:''};
 const legacy = await call({command:'Открой YouTube'});
 assert.equal(legacy.status,200);
 assert.deepEqual(await legacy.json(),model);
-console.log('Worker v2: 11 mock/protocol checks passed (not live DeepSeek).');
+console.log('Worker v2: mock/protocol checks passed (not live DeepSeek).');

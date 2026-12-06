@@ -49,7 +49,7 @@ object DeepSeekClient {
   val context = JSONArray()
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
-   .put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+   .put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   val obj = request(base, token, input, cancellation)
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
@@ -69,7 +69,7 @@ object DeepSeekClient {
   require(target.length <= 180 && value.length <= 500 && reply.length <= 500)
   require(action !in setOf("open_app","click","fill","route") || app != null)
   require(action !in setOf("click","fill","telegram_draft") || target.isNotBlank())
-  require(action !in setOf("fill","route","taxi","telegram_draft") || value.isNotBlank())
+  require(action !in setOf("fill","route","telegram_draft") || value.isNotBlank())
   require(action != "reply" || reply.isNotBlank())
   return VoicePlan(action, app, target, value, reply)
  }

@@ -70,11 +70,11 @@ class PhoneAccessibilityService : AccessibilityService() {
  private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
 
  internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String,
-  callback: (String) -> Unit, mapRoute: Boolean = false) {
-  require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length in 1..500)
+  callback: (String) -> Unit, mapRoute: Boolean = false, taxi: Boolean = false) {
+  require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
   val keys = labels.map(ScreenCommand::key).toSet()
-  val deadline = android.os.SystemClock.elapsedRealtime() + if (mapRoute) 9500 else 6000
+  val deadline = android.os.SystemClock.elapsedRealtime() + if (mapRoute || taxi) 9500 else 6000
   val isDestination = keys == destinationFields.toSet()
   fun finish(message: String) {
    cancelClick()
@@ -85,6 +85,7 @@ class PhoneAccessibilityService : AccessibilityService() {
    var targetSeen = false
    var destinationOpened = false
    var routeOpened = false
+   var taxiOpened = false
    var destinationFilled = false
    override fun run() {
     val root = rootInActiveWindow
@@ -93,16 +94,29 @@ class PhoneAccessibilityService : AccessibilityService() {
       val pkg = root.packageName?.toString()
       if (pkg == targetPackage) {
        targetSeen = true
-       val alt = if (destinationOpened) keys + setOf("поиск адреса", "введите адрес") else keys
-       if (destinationFilled) {
-        when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
-         ClickResult.CLICKED -> { finish("Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
-         ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант в Яндекс Картах."); return }
+       if (taxi && !taxiOpened && !destinationOpened) {
+        when (findAndClick(root, targetPackage, "такси")) {
+         ClickResult.CLICKED -> {
+          taxiOpened = true
+          if (value.isBlank()) finish("Открыл «Такси». Куда едем?")
+          else handler.postDelayed(this, 250)
+          return
+         }
+         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько элементов «Такси». Открой раздел вручную."); return }
          ClickResult.NOT_READY -> Unit
         }
-       } else when (setDraft(root, targetPackage, alt, value)) {
+       }
+       val alt = if (destinationOpened && taxi) keys + setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
+        else if (destinationOpened) keys + setOf("поиск адреса", "введите адрес") else keys
+       if (destinationFilled) {
+        when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
+         ClickResult.CLICKED -> { finish(if (taxi) "Выбрал адрес назначения. Проверь маршрут в Яндекс Go." else "Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
+         ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант на экране."); return }
+         ClickResult.NOT_READY -> Unit
+        }
+       } else if (value.isNotBlank()) when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened)) {
         ClickResult.CLICKED -> {
-         if (mapRoute) {
+         if (mapRoute || taxi) {
           destinationFilled = true
           handler.postDelayed(this, 250)
           return
@@ -117,7 +131,11 @@ class PhoneAccessibilityService : AccessibilityService() {
        if (!destinationFilled && isDestination && !destinationOpened) {
         for (label in keys) {
          when (findAndClick(root, targetPackage, label)) {
-          ClickResult.CLICKED -> { destinationOpened = true; break }
+          ClickResult.CLICKED -> {
+           destinationOpened = true
+           if (value.isBlank()) { finish("Открыл выбор адреса. Куда едем?"); return }
+           break
+          }
           ClickResult.AMBIGUOUS -> { finish("Не могу однозначно выбрать поле «Куда»."); return }
           ClickResult.NOT_READY -> Unit
          }
@@ -139,7 +157,7 @@ class PhoneAccessibilityService : AccessibilityService() {
      } finally { root.recycle() }
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
-    else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант в Яндекс Картах.")
+    else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант на экране.")
     else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
    }
   }
@@ -147,7 +165,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   handler.postDelayed(task, 250)
  }
 
- private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String): ClickResult {
+ private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false): ClickResult {
   val matches = mutableListOf<AccessibilityNodeInfo>()
   var visited = 0
   var incomplete = false
@@ -162,7 +180,8 @@ class PhoneAccessibilityService : AccessibilityService() {
    if (node.isEditable && !node.isPassword && node.isEnabled &&
     (node.inputType and android.text.InputType.TYPE_MASK_CLASS) in setOf(android.text.InputType.TYPE_NULL, android.text.InputType.TYPE_CLASS_TEXT) &&
     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } &&
-    names.any { ScreenCommand.key(it) in labels } && names.all(ScreenCommand::isDraftField)
+    (names.any { ScreenCommand.key(it) in labels } || (allowFocused && node.isFocused && names.isEmpty())) &&
+    names.all(ScreenCommand::isDraftField)
    ) matches.add(AccessibilityNodeInfo.obtain(node))
    for (i in 0 until node.childCount) {
     if (matches.size > 1 || incomplete) break
