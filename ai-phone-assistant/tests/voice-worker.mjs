@@ -8,9 +8,11 @@ const apps = [
  {id:3,name:'Google Maps'}, {id:4,name:'Сверхурочные'}, {id:5,name:'Яндекс Go'}
 ];
 let model, sent, calls = 0;
+const upstreamResponses = [];
 globalThis.fetch = async (_url, request) => {
  ++calls;
  sent = JSON.parse(request.body);
+ if (upstreamResponses.length) return upstreamResponses.shift();
  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(model)}}]});
 };
 const call = (body, token = 'fixture') => worker.fetch(new Request('https://fixture.test/command',{method:'POST',
@@ -34,7 +36,7 @@ await expect('Вызови такси на Вологодскую 11',
  {action:'taxi',value:'Вологодская улица, 11'},{action:'taxi',value:'Вологодская улица, 11'});
 assert.match(sent.messages[0].content, /Leave pickup to the taxi app's GPS/);
 model = {action:'taxi',value:''};
-assert.equal((await call(plan('Вызови такси'))).status,502);
+assert.equal((await (await call(plan('Вызови такси'))).json()).action,'reply');
 const taxiOpen = await call({...plan('Вызови такси'),taxi_navigation:true});
 assert.equal(taxiOpen.status,200);
 assert.equal((await taxiOpen.json()).action,'taxi');
@@ -45,9 +47,9 @@ assert.equal(search.status,200);
 assert.deepEqual((await search.json()).steps.map(({action,value})=>[action,value]),
  [['open_app',''],['search_2gis','рестораны рядом']]);
 assert.match(sent.messages[0].content,/Never return only open_app/);
-assert.equal((await call(plan('Найди ближайший ресторан в 2ГИС'))).status,502);
+assert.equal((await (await call(plan('Найди ближайший ресторан в 2ГИС'))).json()).action,'reply');
 model = {action:'sequence',app_id:2,steps:[{action:'open_app'},{action:'purchase'}]};
-assert.equal((await call(searchInput)).status,502);
+assert.equal((await (await call(searchInput)).json()).action,'reply');
 model = {action:'sequence',app_id:4,steps:[{action:'open_app'},{action:'click',target:'Табель'},{action:'click',target:'Декабрь'}]};
 assert.equal((await call({...plan('Открой Сверхурочные, нажми Табель и Декабрь'),command_sequences:true})).status,200);
 const before = calls;
@@ -55,11 +57,38 @@ assert.equal((await call({...plan('test'),apps:[{id:0,name:'a'},{id:0,name:'b'}]
 assert.equal((await call(plan('test'),'wrong')).status,401);
 assert.equal(calls,before);
 model = {action:'open_app',app_id:1000};
-assert.equal((await call(plan('test'))).status,502);
+assert.equal((await (await call(plan('test'))).json()).action,'reply');
 model = {action:'send_message',app_id:0,value:'text'};
-assert.equal((await call(plan('test'))).status,502);
+assert.equal((await (await call(plan('test'))).json()).action,'reply');
 model = {action:'open_app',argument:'youtube',reply:''};
 const legacy = await call({command:'Открой YouTube'});
 assert.equal(legacy.status,200);
 assert.deepEqual(await legacy.json(),model);
+const responseWith = (content, finish = 'stop') => Response.json({
+ choices:[{finish_reason:finish,message:{content}}]
+});
+model = {action:'open_app',app_id:1};
+let callsBefore = calls;
+upstreamResponses.push(responseWith('  '));
+let parsed = await call({...plan('Открой зон'), alternatives:['Открой Озон']});
+assert.equal((await parsed.json()).app_id,1);
+assert.deepEqual(JSON.parse(sent.messages.at(-1).content).alternatives,['Открой Озон']);
+assert.equal(calls,callsBefore+2);
+callsBefore = calls;
+upstreamResponses.push(new Response('rate limited',{status:429}));
+parsed = await call(plan('Открой Озон'));
+assert.equal(parsed.status,429);
+assert.equal((await parsed.json()).code,'upstream_rate_limit');
+assert.equal(calls,callsBefore+1);
+callsBefore = calls;
+upstreamResponses.push(new Response('',{status:503}),new Response('',{status:503}));
+parsed = await call(plan('Открой Озон'));
+assert.equal(parsed.status,502);
+assert.equal((await parsed.json()).code,'upstream_http');
+assert.equal(calls,callsBefore+2);
+upstreamResponses.push(responseWith('{"action":"open_app"', 'length'),responseWith(' '));
+parsed = await call(plan('Открой Озон'));
+assert.equal(parsed.status,200);
+assert.equal((await parsed.json()).action,'reply');
+assert.equal((await call({...plan('x'),alternatives:['a','b','c']})).status,400);
 console.log('Worker v2: mock/protocol checks passed (not live DeepSeek).');

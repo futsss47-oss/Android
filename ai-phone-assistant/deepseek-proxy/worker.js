@@ -70,29 +70,78 @@ export default {
    ...(dialogue ? input.history.map(({role, content}) => ({role, content})) : []),
    {role:"user",content:planned ? JSON.stringify({command:input.command,apps:input.apps,current:input.current ?? null}) : input.command},
   ];
-  let upstream;
-  try {
-   upstream = await fetch("https://api.deepseek.com/chat/completions", {
-    method:"POST",
-    headers:{"Authorization":"Bearer "+env.DEEPSEEK_API_KEY,"Content-Type":"application/json"},
-    body:JSON.stringify({model:"deepseek-flash",thinking:{type:"disabled"},max_tokens:planned || dialogue ? 400 : 160,response_format:{type:"json_object"},messages}),
-    signal:AbortSignal.timeout(18000)
+  const alternatives = input.alternatives;
+  if (alternatives !== undefined && (!planned || !Array.isArray(alternatives) || alternatives.length > 2 ||
+      alternatives.some(text => typeof text !== "string" || !text.trim() || text.length > 500))) {
+   return new Response("Invalid speech alternatives", {status:400});
+  }
+  if (alternatives?.length) {
+   messages[0].content += " Speech alternatives are possible transcriptions of this same utterance, not additional commands. " +
+    "Use them only to resolve unclear names when the action agrees. If the alternatives disagree on the action or destination, clarify.";
+   messages[messages.length - 1].content = JSON.stringify({
+    command:input.command, alternatives, apps:input.apps, current:input.current ?? null
    });
-  } catch (error) {
-   console.warn("deepseek_transport_error", {reason: error?.name, dialogue});
-   return new Response("AI unavailable", {status:502});
   }
-  if (!upstream.ok) {
-   console.warn("deepseek_http_error", {status: upstream.status, dialogue});
-   return new Response("AI request failed", {status:502});
-  }
-  try {
-   const raw = await upstream.json();
-   const choice = raw.choices?.[0];
+  const signal = AbortSignal.timeout(14000);
+  const retryableStatuses = new Set([500,502,503,504]);
+  const clarification = "Не удалось разобрать команду. Повтори её или сформулируй иначе.";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+   let upstream;
+   try {
+    upstream = await fetch("https://api.deepseek.com/chat/completions", {
+     method:"POST",
+     headers:{"Authorization":"Bearer "+env.DEEPSEEK_API_KEY,"Content-Type":"application/json"},
+     body:JSON.stringify({model:"deepseek-flash",thinking:{type:"disabled"},
+      max_tokens:planned || dialogue ? (attempt === 1 ? 512 : 800) : 192,
+      response_format:{type:"json_object"},messages}),
+     signal
+    });
+   } catch {
+    const reason = signal.aborted ? "upstream_timeout" : "upstream_transport";
+    console.warn("deepseek_failure", {reason, attempt, protocol:planned ? 2 : 1});
+    if (attempt === 1 && !signal.aborted) continue;
+    return failure(reason);
+   }
+   if (!upstream.ok) {
+    const status = upstream.status;
+    const reason = status === 429 ? "upstream_rate_limit" : [401,403].includes(status) ?
+     "upstream_auth" : status === 402 ? "upstream_balance" : "upstream_http";
+    console.warn("deepseek_failure", {reason, status, attempt, protocol:planned ? 2 : 1});
+    await upstream.body?.cancel().catch(() => {});
+    if (attempt === 1 && retryableStatuses.has(status) && !signal.aborted) continue;
+    return failure(reason, status === 429 ? 429 : 502);
+   }
+   let raw;
+   try { raw = await upstream.json(); }
+   catch {
+    const reason = signal.aborted ? "upstream_timeout" : "upstream_bad_envelope";
+    console.warn("deepseek_failure", {reason, attempt, protocol:planned ? 2 : 1});
+    if (attempt === 1 && !signal.aborted) continue;
+    return failure(reason);
+   }
+   const choice = raw?.choices?.[0];
    const content = choice?.message?.content;
+   const finish = ["stop","length","content_filter","tool_calls","insufficient_system_resource"].includes(choice?.finish_reason)
+    ? choice.finish_reason : "other";
    let obj;
-   try { obj = JSON.parse(content); }
-   catch { console.warn("deepseek_bad_json", {finish: choice?.finish_reason, dialogue}); }
+   let reason;
+   if (finish === "length") reason = "model_truncated";
+   else if (typeof content !== "string" || !content.trim()) reason = "model_empty";
+   else {
+    try { obj = JSON.parse(content); }
+    catch { reason = "model_bad_json"; }
+   }
+   if (reason) {
+    console.warn("deepseek_failure", {reason, finish, attempt, protocol:planned ? 2 : 1});
+    if (attempt === 1 && !signal.aborted) continue;
+    if (planned) return json({protocol:2,action:"reply",app_id:null,target:"",value:"",reply:clarification});
+    if (dialogue) return json({action:"reply",argument:"",reply:clarification});
+    return failure(reason);
+   }
+   function invalidPlan(reason) {
+    console.warn("deepseek_failure", {reason, finish, attempt, protocol:2});
+    return json({protocol:2,action:"reply",app_id:null,target:"",value:"",reply:clarification});
+   }
    if (planned) {
     const action = obj?.action;
     const app = obj?.app_id ?? null;
@@ -105,11 +154,11 @@ export default {
       (["click","fill","telegram_draft"].includes(action) && !target) ||
       ((["fill","route","telegram_draft"].includes(action) || (action === "taxi" && !taxiNavigation)) && !value) ||
       (action === "reply" && !reply) || target.length > 180 || value.length > 500 || reply.length > 500) {
-     return new Response("Invalid AI response", {status:502});
+     return invalidPlan("plan_schema");
     }
     if (action === "sequence") {
      if (!Array.isArray(obj.steps) || obj.steps.length < 2 || obj.steps.length > 4) {
-      return new Response("Invalid plan length", {status:502});
+      return invalidPlan("plan_length");
      }
      const steps = [];
      for (const [index, raw] of obj.steps.entries()) {
@@ -120,7 +169,7 @@ export default {
           (step === "click" && label.length >= 1 && label.length <= 80) ||
           (step === "search_2gis" && index === obj.steps.length - 1 && query.length >= 1 && query.length <= 180)) {
        steps.push({action:step,target:label,value:query});
-      } else return new Response("Invalid plan step", {status:502});
+      } else return invalidPlan("plan_step");
      }
      return json({protocol:2,action,app_id:app,steps});
     }
@@ -134,18 +183,20 @@ export default {
     (!needsArgument || argument.length > 0) && (!needsReply || reply.length > 0) &&
     (obj.action !== "settings" || ["general","bluetooth","wifi"].includes(argument));
    if (!valid) {
-    if (obj) console.warn("deepseek_bad_schema", {finish: choice?.finish_reason, dialogue});
+    console.warn("deepseek_failure", {reason:"legacy_schema", finish, attempt, protocol:1});
     if (dialogue) return json({action:"reply",argument:"",reply:"Не удалось разобрать ответ. Повтори команду или скажи её иначе."});
-    return new Response("Invalid AI response", {status:502});
+    return failure("legacy_schema");
    }
    return json({action:obj.action,argument,reply});
-  } catch {
-   console.warn("deepseek_bad_envelope", {dialogue});
-   return new Response("Invalid AI response", {status:502});
   }
+  return failure("upstream_http");
  }
 };
 
 function json(value) {
  return new Response(JSON.stringify(value), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+}
+
+function failure(code, status = 502) {
+ return new Response(JSON.stringify({code}), {status, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
 }

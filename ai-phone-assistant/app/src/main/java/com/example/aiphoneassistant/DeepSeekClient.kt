@@ -40,7 +40,7 @@ internal class DialogueRequest {
 
 object DeepSeekClient {
  internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
-  catalog: VoiceCatalog, cancellation: DialogueRequest? = null): VoicePlan {
+  catalog: VoiceCatalog, cancellation: DialogueRequest? = null, alternatives: List<String> = emptyList()): VoicePlan {
   require(command.length in 1..500) { "Команда должна содержать не больше 500 символов." }
   val apps = JSONArray()
   catalog.apps.forEachIndexed { i, app ->
@@ -50,6 +50,7 @@ object DeepSeekClient {
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
    .put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+  if (alternatives.isNotEmpty()) input.put("alternatives", JSONArray(alternatives.take(2).map { it.take(500) }))
   val obj = request(base, token, input, cancellation)
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
@@ -112,13 +113,30 @@ object DeepSeekClient {
    val payload = input.toString().toByteArray(Charsets.UTF_8)
    connection.outputStream.use { it.write(payload) }
    val status = connection.responseCode
-   if (status != 200) throw IllegalStateException(when (status) {
+   if (status != 200) {
+    val code = if (status == 429 || status == 502) runCatching {
+     connection.errorStream?.bufferedReader()?.use { reader ->
+      val buffer = CharArray(512)
+      val read = reader.read(buffer)
+      if (read > 0) JSONObject(String(buffer, 0, read)).optString("code") else ""
+     }.orEmpty()
+    }.getOrDefault("") else ""
+    throw IllegalStateException(when (status) {
     401 -> "Worker отклонил токен доступа (401)"
     404 -> "По этому адресу нет маршрута /command (404)"
-    502 -> "Worker не получил корректный ответ от DeepSeek (502)"
+    429 -> "DeepSeek ограничил частоту запросов. Повтори команду чуть позже (429)."
+    502 -> when (code) {
+     "upstream_timeout" -> "DeepSeek не ответил вовремя (502)."
+     "upstream_transport" -> "Worker не смог связаться с DeepSeek (502)."
+     "upstream_auth" -> "DeepSeek отклонил серверный ключ (502)."
+     "upstream_balance" -> "DeepSeek сообщил о недостаточном балансе (502)."
+     "upstream_http" -> "API DeepSeek временно не обработал запрос (502)."
+     else -> "Worker не получил корректный ответ от DeepSeek (502)."
+    }
     503 -> "В Worker не настроены секреты (503)"
     else -> "Сервер ответил: $status"
-   })
+    })
+   }
    val response = connection.inputStream.bufferedReader().use { it.readText() }
    return JSONObject(response)
   } finally {

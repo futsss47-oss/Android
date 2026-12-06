@@ -122,6 +122,7 @@ class DialogueService : Service() {
   try {
    val engine = Recognizer(loaded, 16000f)
    recognizer = engine
+   engine.setMaxAlternatives(3)
    val session = sessionGeneration
    val listener = object : RecognitionListener {
     override fun onResult(hypothesis: String?) {
@@ -171,8 +172,14 @@ class DialogueService : Service() {
 
  private fun handleRecognition(hypothesis: String?) {
   if (!active || busy) return
-  val text = runCatching { JSONObject(hypothesis ?: "{}").optString("text").trim() }.getOrDefault("")
-  if (text.isEmpty()) return
+  val recognized = runCatching {
+   val result = JSONObject(hypothesis ?: "{}")
+   val candidates = result.optJSONArray("alternatives")
+   (listOf(result.optString("text")) + (0 until (candidates?.length() ?: 0).coerceAtMost(3)).mapNotNull { index ->
+    candidates?.optJSONObject(index)?.optString("text")
+   }).map(String::trim).filter(String::isNotEmpty).distinct().take(3)
+  }.getOrDefault(emptyList())
+  val text = recognized.firstOrNull() ?: return
   lastRecognized = text.take(500)
   if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
     "заверши диалог", "заверши разговор", "останови диалог", "стоп")) {
@@ -236,7 +243,8 @@ class DialogueService : Service() {
   thread(name = "dialogue-request") {
    val result = runCatching {
     val catalog = PhoneActions(this).voiceCatalog()
-    DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request)
+    DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
+     alternatives = if (resolved == null) recognized.drop(1) else emptyList())
    }
    main.post {
     if (!active || activeRequest !== request) return@post
