@@ -38,6 +38,18 @@ assert.equal((await call(plan('Вызови такси'))).status,502);
 const taxiOpen = await call({...plan('Вызови такси'),taxi_navigation:true});
 assert.equal(taxiOpen.status,200);
 assert.equal((await taxiOpen.json()).action,'taxi');
+const searchInput = {...plan('Найди ближайший ресторан в 2ГИС'),command_sequences:true};
+model = {action:'sequence',app_id:2,steps:[{action:'open_app'},{action:'search_2gis',value:'рестораны рядом'}]};
+const search = await call(searchInput);
+assert.equal(search.status,200);
+assert.deepEqual((await search.json()).steps.map(({action,value})=>[action,value]),
+ [['open_app',''],['search_2gis','рестораны рядом']]);
+assert.match(sent.messages[0].content,/Never return only open_app/);
+assert.equal((await call(plan('Найди ближайший ресторан в 2ГИС'))).status,502);
+model = {action:'sequence',app_id:2,steps:[{action:'open_app'},{action:'purchase'}]};
+assert.equal((await call(searchInput)).status,502);
+model = {action:'sequence',app_id:4,steps:[{action:'open_app'},{action:'click',target:'Табель'},{action:'click',target:'Декабрь'}]};
+assert.equal((await call({...plan('Открой Сверхурочные, нажми Табель и Декабрь'),command_sequences:true})).status,200);
 const before = calls;
 assert.equal((await call({...plan('test'),apps:[{id:0,name:'a'},{id:0,name:'b'}]})).status,400);
 assert.equal((await call(plan('test'),'wrong')).status,401);

@@ -63,7 +63,7 @@ class PhoneActions(private val context: Context) {
   return VoiceCatalog(apps, if (priority == null) null else 0)
  }
 
- internal fun executeVoice(plan: VoicePlan, callback: (String) -> Unit) {
+ internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true }, callback: (String) -> Unit) {
   val selected = plan.app
   if (selected != null) require(installedApps().any { it.component == selected.component }) {
    "Приложение «${selected.label}» больше не установлено."
@@ -75,6 +75,39 @@ class PhoneActions(private val context: Context) {
    return service
   }
   when (plan.action) {
+   "sequence" -> {
+    val app = requireNotNull(selected)
+    val pkg = app.component.packageName
+    fun runStep(index: Int, previous: String) {
+     if (!isCurrent()) return
+     val step = plan.steps.getOrNull(index)
+     if (step == null) { callback(previous); return }
+     try {
+      when (step.action) {
+       // The next operation opens its target itself, avoiding an extra launch.
+       "open_app" -> runStep(index + 1, previous)
+       "click" -> {
+        val service = if (index <= 1 && (index == 0 || plan.steps[0].action == "open_app")) startScreen(app)
+         else requireService(accessibility)
+        service.clickAfterLaunch(pkg, step.target, onStep = { success, message ->
+         if (success) runStep(index + 1, message) else callback(message)
+        }, isCurrent = isCurrent)
+       }
+       "search_2gis" -> {
+        require(pkg == "ru.dublgis.dgismobile")
+        val link = Uri.Builder().scheme("dgis").authority("2gis.ru")
+         .appendPath("search").appendPath(step.value).build()
+        val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
+        launcher.startActivity(Intent(Intent.ACTION_VIEW, link).setPackage(pkg))
+        runStep(index + 1, "Передал запрос «${step.value}» в поиск 2ГИС.")
+       }
+      }
+     } catch (error: Exception) {
+      callback("Цепочка остановлена на шаге ${index + 1}. ${error.message.orEmpty()}")
+     }
+    }
+    runStep(0, "")
+   }
    "open_app" -> {
     val app = requireNotNull(selected)
     val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))

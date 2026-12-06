@@ -49,11 +49,11 @@ object DeepSeekClient {
   val context = JSONArray()
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
-   .put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+   .put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   val obj = request(base, token, input, cancellation)
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
-  require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down"))
+  require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence"))
   val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
    ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))
   val words = ScreenCommand.key(command)
@@ -71,7 +71,26 @@ object DeepSeekClient {
   require(action !in setOf("click","fill","telegram_draft") || target.isNotBlank())
   require(action !in setOf("fill","route","telegram_draft") || value.isNotBlank())
   require(action != "reply" || reply.isNotBlank())
-  return VoicePlan(action, app, target, value, reply)
+  val steps = if (action == "sequence") {
+   requireNotNull(app)
+   val items = obj.getJSONArray("steps")
+   require(items.length() in 2..4)
+   List(items.length()) { index ->
+    val item = items.getJSONObject(index)
+    val kind = item.getString("action")
+    val label = item.optString("target").trim()
+    val query = item.optString("value").trim()
+    require(when (kind) {
+     "open_app" -> index == 0
+     "click" -> label.length in 1..80 && ScreenCommand.isNavigationLabel(label)
+     "search_2gis" -> index == items.length() - 1 && query.length in 1..180 &&
+      app.component.packageName == "ru.dublgis.dgismobile"
+     else -> false
+    }) { "В цепочке есть неподдерживаемый шаг." }
+    VoiceStep(kind, label, query)
+   }
+  } else emptyList()
+  return VoicePlan(action, app, target, value, reply, steps)
  }
 
  private fun request(base: String, token: String, input: JSONObject, cancellation: DialogueRequest?): JSONObject {
@@ -111,9 +130,10 @@ object DeepSeekClient {
 
 
 internal data class VoiceCatalog(val apps: List<PhoneActions.InstalledApp>, val current: Int?)
+internal data class VoiceStep(val action: String, val target: String, val value: String)
 internal data class VoicePlan(
  val action: String, val app: PhoneActions.InstalledApp?, val target: String,
- val value: String, val reply: String
+ val value: String, val reply: String, val steps: List<VoiceStep> = emptyList()
 ) {
  fun draft(): AiAction = AiAction("telegram_draft", target, value)
 }

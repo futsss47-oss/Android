@@ -249,7 +249,7 @@ class DialogueService : Service() {
    respond(text, message)
   }
   main.postDelayed(deadline, 12_000)
-  try { actions.executeVoice(plan, ::complete) }
+  try { actions.executeVoice(plan, { active && generation == actionGeneration }, ::complete) }
   catch (error: Exception) { complete("Не удалось выполнить. ${error.message.orEmpty()}") }
  }
 

@@ -28,19 +28,22 @@ class PhoneAccessibilityService : AccessibilityService() {
 
  fun isForeground(targetPackage: String): Boolean = foregroundPackage() == targetPackage
 
- fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null) {
+ fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null, onStep: ((Boolean, String) -> Unit)? = null,
+  isCurrent: () -> Boolean = { true }) {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
   val expected = ScreenCommand.key(label)
   val deadline = android.os.SystemClock.elapsedRealtime() + 5000
-  fun finish(message: String) {
+  fun finish(message: String, clicked: Boolean = false) {
    cancelClick()
    notifyUser(message)
    callback?.invoke(message)
+   onStep?.invoke(clicked, message)
   }
   val click = object : Runnable {
    var targetSeen = false
    override fun run() {
+    if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
     if (root != null) {
      try {
@@ -52,7 +55,7 @@ class PhoneAccessibilityService : AccessibilityService() {
       if (active == targetPackage) {
        targetSeen = true
        when (findAndClick(root, targetPackage, expected)) {
-        ClickResult.CLICKED -> { finish("Нажал «$label»."); return }
+        ClickResult.CLICKED -> { finish("Нажал «$label».", clicked = true); return }
         ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
         ClickResult.NOT_READY -> Unit
        }
