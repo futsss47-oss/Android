@@ -233,7 +233,7 @@ class MainActivity : Activity() {
   aiBusy = true
   result.text = "DeepSeek обрабатывает команду…"
   thread {
-   val proposal = runCatching { DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog()) }
+   val proposal = runCatching { actions.rememberedLaunch(text) ?: DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog()) }
    runOnUiThread {
     if (isFinishing || isDestroyed || request != requestId) return@runOnUiThread
     aiBusy = false

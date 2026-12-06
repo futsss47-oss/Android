@@ -23,8 +23,9 @@ internal object RussianVoice {
  fun select(engine: TextToSpeech, chosenName: String?): Voice? {
   val voices = installedRussianVoices(engine)
   val selected = voices.firstOrNull { it.name == chosenName }
-  // Do not switch to a cloud voice unless the user selects it explicitly.
-  return (listOfNotNull(selected) + voices.filterNot { it.isNetworkConnectionRequired }).distinct()
+  val candidates = if (chosenName == null) voices.filterNot { it.isNetworkConnectionRequired }
+   else listOfNotNull(selected)
+  return candidates
    .firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS && engine.voice?.name == it.name &&
     engine.voice?.locale?.language == "ru" }
  }

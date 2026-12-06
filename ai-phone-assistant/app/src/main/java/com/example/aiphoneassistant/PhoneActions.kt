@@ -63,6 +63,20 @@ class PhoneActions(private val context: Context) {
   return VoiceCatalog(apps, if (priority == null) null else 0)
  }
 
+ internal fun rememberedLaunch(text: String): VoicePlan? {
+  val alias = ScreenCommand.launchTarget(text) ?: return null
+  val component = memory.get(MemoryKind.APPS, alias) ?: return null
+  val installed = installedApps().singleOrNull { it.component.flattenToString() == component }
+   ?: return null
+  return VoicePlan("open_app", installed, "", "", "")
+ }
+
+ private fun rememberedPlace(name: String): String {
+  val key = spokenKey(name)
+  val alias = if (key == "домой") "дом" else if (key == "на работу") "работа" else name
+  return memory.get(MemoryKind.PLACES, alias) ?: name
+ }
+
  internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true }, callback: (String) -> Unit) {
   val selected = plan.app
   if (selected != null) require(installedApps().any { it.component == selected.component }) {
@@ -96,7 +110,7 @@ class PhoneActions(private val context: Context) {
        "search_2gis" -> {
         require(pkg == "ru.dublgis.dgismobile")
         val link = Uri.Builder().scheme("dgis").authority("2gis.ru")
-         .appendPath("search").appendPath(step.value).build()
+         .appendPath("search").appendPath(rememberedPlace(step.value)).build()
         val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
         launcher.startActivity(Intent(Intent.ACTION_VIEW, link).setPackage(pkg))
         runStep(index + 1, "Передал запрос «${step.value}» в поиск 2ГИС.")
@@ -129,7 +143,7 @@ class PhoneActions(private val context: Context) {
     require(plan.value.isNotBlank() || app.component.packageName == "ru.yandex.taxi") { "Назови адрес назначения." }
     val service = startScreen(app)
     service.fillAfterLaunch(app.component.packageName,
-     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), plan.value, callback, taxi = app.component.packageName == "ru.yandex.taxi")
+     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), rememberedPlace(plan.value), callback, taxi = app.component.packageName == "ru.yandex.taxi")
    }
    "route" -> {
     val app = requireNotNull(selected)
@@ -137,15 +151,15 @@ class PhoneActions(private val context: Context) {
     if (pkg == "ru.yandex.yandexmaps" && plan.target.isBlank()) {
      startScreen(app).fillAfterLaunch(pkg,
       listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"),
-      plan.value, callback, mapRoute = true)
+      rememberedPlace(plan.value), callback, mapRoute = true)
      return
     }
     val link = when (pkg) {
      "ru.yandex.yandexmaps" -> throw IllegalArgumentException(
       "Пока умею открывать маршрут от текущего местоположения. Отдельный адрес отправления введи в Яндекс Картах.")
      "com.google.android.apps.maps" -> Uri.parse("https://www.google.com/maps/dir/").buildUpon()
-      .appendQueryParameter("api","1").appendQueryParameter("destination", plan.value).apply {
-       if (plan.target.isNotBlank()) appendQueryParameter("origin", plan.target)
+      .appendQueryParameter("api","1").appendQueryParameter("destination", rememberedPlace(plan.value)).apply {
+       if (plan.target.isNotBlank()) appendQueryParameter("origin", rememberedPlace(plan.target))
       }.build()
      else -> throw IllegalArgumentException("Построение маршрута в «${app.label}» пока не поддерживается.")
     }

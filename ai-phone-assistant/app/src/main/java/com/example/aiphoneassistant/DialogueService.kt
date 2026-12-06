@@ -39,6 +39,7 @@ class DialogueService : Service() {
  private var speech: SpeechService? = null
  private var tts: TextToSpeech? = null
  private var ttsReady = false
+ private var voiceError = ""
  private var voiceGeneration = 0
  private val voiceSettings by lazy { RussianVoice.settings(this) }
  private val voiceSettingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -149,6 +150,7 @@ class DialogueService : Service() {
   val chosenEngine = voiceSettings.getString(RussianVoice.ENGINE, null)
   val chosenVoice = voiceSettings.getString(RussianVoice.NAME, null)
   ttsReady = false
+  voiceError = ""
   tts?.stop()
   tts?.shutdown()
   if (waitingForSpeech != null) resumeListening()
@@ -157,7 +159,12 @@ class DialogueService : Service() {
     if (!active || generation != voiceGeneration) return@post
     val engine = tts ?: return@post
     ttsReady = status == TextToSpeech.SUCCESS && RussianVoice.select(engine, chosenVoice) != null
-    if (!ttsReady) return@post
+    if (!ttsReady) {
+     voiceError = if (chosenVoice == null) "Нет доступного русского голоса."
+      else "Выбранный голос «$chosenVoice» недоступен. Проверь движок и подключение."
+     update("$lastStatus\n$voiceError")
+     return@post
+    }
     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
      override fun onStart(id: String) {}
      override fun onDone(id: String) { main.post { resumeAfterSpeech(id) } }
@@ -214,6 +221,11 @@ class DialogueService : Service() {
   val hotelProvider = resolved?.substringBefore(" Исходная задача:") ?: text
   if (ScreenCommand.isShanghaiHotelRequest(hotelRequest) && ScreenCommand.namesTripCom(hotelProvider)) {
    propose(text, VoicePlan("shanghai_hotels", null, "", "", ""))
+   return
+  }
+  val rememberedApp = actions.rememberedLaunch(resolved ?: text)
+  if (rememberedApp != null) {
+   propose(text, rememberedApp)
    return
   }
   val alias = ScreenCommand.launchTarget(text)
@@ -331,18 +343,22 @@ class DialogueService : Service() {
    waitingForSpeech = id
    if (engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
     main.postDelayed({
-     if (waitingForSpeech == id) { engine.stop(); resumeAfterSpeech(id) }
+     if (waitingForSpeech == id) { engine.stop(); voiceFailed(id) }
     }, 40000)
     return
    }
   }
-  update("$message\nОзвучка недоступна. Проверь русский голос в настройках.")
+  update("$message\n" + voiceError.ifBlank { "Озвучка недоступна. Проверь русский голос в настройках." })
   resumeListening()
  }
 
  private fun voiceFailed(id: String) {
   if (!active || id != waitingForSpeech) return
-  update("$lastStatus\nНе удалось озвучить ответ. Проверь русский голос в настройках.")
+  val voice = tts?.voice
+  val details = if (voice?.isNetworkConnectionRequired == true) {
+   "Сетевой голос «${voice.name}» не ответил. Проверь интернет или выбери офлайн-голос."
+  } else "Не удалось озвучить ответ. Проверь русский голос в настройках."
+  update("$lastStatus\n$details")
   resumeListening()
  }
 
