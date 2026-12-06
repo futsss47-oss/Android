@@ -57,12 +57,9 @@ object DeepSeekClient {
   require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence"))
   val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
    ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))
-  val words = ScreenCommand.key(command)
-  if (action in setOf("open_app","route") && app != null &&
-   Regex("""\b(?:яндекс\s+карт[а-я]*|yandex\s+maps)\b""").containsMatchIn(words)) {
-   require(app.component.packageName == "ru.yandex.yandexmaps") {
-    "Ты назвал Яндекс Карты. Открывать другое приложение вместо них не буду."
-   }
+  val explicitlyNamed = ScreenCommand.namedMap(command)
+  if (action in setOf("open_app", "route", "sequence") && app != null && explicitlyNamed != null) {
+   require(app.component.packageName == explicitlyNamed) { "DeepSeek выбрал другое приложение карт." }
   }
   val target = obj.optString("target", "").trim()
   val value = obj.optString("value", "").trim()
@@ -85,10 +82,10 @@ object DeepSeekClient {
      "open_app" -> index == 0
      "click" -> label.length in 1..80 && ScreenCommand.isNavigationLabel(label)
      "search_2gis" -> index == items.length() - 1 && query.length in 1..180 &&
-      app.component.packageName == "ru.dublgis.dgismobile"
+      ScreenCommand.isMapPackage(app.component.packageName)
      else -> false
     }) { "В цепочке есть неподдерживаемый шаг." }
-    VoiceStep(kind, label, query)
+    VoiceStep(if (kind == "search_2gis") "map_search" else kind, label, query)
    }
   } else emptyList()
   return VoicePlan(action, app, target, value, reply, steps)

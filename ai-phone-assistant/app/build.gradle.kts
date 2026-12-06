@@ -15,8 +15,8 @@ android {
   applicationId = "com.example.aiphoneassistant"
   minSdk = 26
   targetSdk = 35
-  versionCode = 18
-  versionName = "0.9.6"
+  versionCode = 19
+  versionName = "0.9.7"
  }
  if (releaseKeystore != null) {
   val releaseSigning = signingConfigs.create("release") {
@@ -36,6 +36,7 @@ android {
 
 dependencies {
  implementation("com.alphacephei:vosk-android:0.3.47")
+ implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
  implementation("net.java.dev.jna:jna:5.13.0@aar")
 }
 
@@ -76,3 +77,23 @@ val prepareSpeechModel by tasks.registering {
 }
 android.sourceSets["main"].assets.srcDir(modelDirectory)
 tasks.named("preBuild").configure { dependsOn(prepareSpeechModel) }
+
+val screenAssets = layout.buildDirectory.dir("generated/screen-assets")
+val prepareScreenModel by tasks.registering {
+ val expectedDigest = "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"
+ inputs.property("checksum", expectedDigest)
+ outputs.dir(screenAssets)
+ doLast {
+  val target = screenAssets.get().file("screen-ocr/rus.traineddata").asFile
+  target.parentFile.mkdirs()
+  val connection = URI("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/rus.traineddata").toURL().openConnection()
+  connection.connectTimeout = 15000
+  connection.readTimeout = 45000
+  val data = connection.getInputStream().use { it.readBytes() }
+  val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+  check(digest == expectedDigest) { "Russian OCR model checksum mismatch" }
+  target.writeBytes(data)
+ }
+}
+android.sourceSets["main"].assets.srcDir(screenAssets)
+tasks.named("preBuild").configure { dependsOn(prepareScreenModel) }

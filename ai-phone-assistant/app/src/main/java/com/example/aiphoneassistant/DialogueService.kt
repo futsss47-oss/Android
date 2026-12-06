@@ -68,6 +68,7 @@ class DialogueService : Service() {
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
+ private var mapChoice: Pair<String, List<PhoneActions.InstalledApp>>? = null
  private var appChoice: Pair<String, List<PhoneActions.InstalledApp>>? = null
  internal var pendingPlan: VoicePlan? = null
   private set
@@ -198,6 +199,68 @@ class DialogueService : Service() {
   busy = true
   speech?.setPause(true)
   val actions = PhoneActions(this)
+  if (spokenKey(text) in setOf("прочитай экран", "что на экране", "прочитай текст на экране")) {
+   val service = PhoneAccessibilityService.instance
+   if (service == null) { speak("Включи доступ к управлению экраном."); return }
+   val generation = ++actionGeneration
+   val current = { active && generation == actionGeneration }
+   val timer = Runnable {
+    if (current()) {
+     actionGeneration++
+     speak("Чтение экрана не завершилось вовремя.")
+    }
+   }
+   update("Читаю текст активного окна…")
+   main.postDelayed(timer, 10_000)
+   try {
+    ScreenOcr.read(service, current) { result ->
+     main.removeCallbacks(timer)
+     actionGeneration++
+     if (tts?.voice?.isNetworkConnectionRequired == false) speak(result)
+     else { update(result); resumeListening() }
+    }
+   } catch (_: Exception) {
+    main.removeCallbacks(timer)
+    actionGeneration++
+    speak("Android не предоставил изображение активного окна.")
+   }
+   return
+  }
+  val pendingMap = mapChoice
+  mapChoice = null
+  if (pendingMap != null) {
+   val (query, maps) = pendingMap
+   val requested = ScreenCommand.namedMap(text)
+   val index = when (spokenKey(text)) {
+    "первое", "первый", "первые", "первый вариант", "один" -> 0
+    "второе", "второй", "вторые", "второй вариант", "два" -> 1
+    "третье", "третий", "третий вариант", "три" -> 2
+    else -> -1
+   }
+   val selected = if (requested != null) maps.singleOrNull { it.component.packageName == requested }
+    else maps.getOrNull(index)
+   if (selected != null) { propose(text, actions.mapSearchPlan(selected, query)); return }
+   if (requested != null || index >= 0) {
+    mapChoice = pendingMap
+    speak("Выбери одно из перечисленных приложений карт.")
+    return
+   }
+  }
+  val mapQuery = ScreenCommand.mapQuery(text)
+  if (mapQuery != null) {
+   val named = ScreenCommand.namedMap(text)
+   val maps = actions.mapApps().filter { named == null || it.component.packageName == named }
+   when (maps.size) {
+    0 -> speak("Указанное приложение карт не установлено.")
+    1 -> propose(text, actions.mapSearchPlan(maps.single(), mapQuery))
+    else -> {
+     mapChoice = mapQuery to maps
+     val options = maps.mapIndexed { index, app -> "${index + 1}: ${app.label}" }.joinToString(", ")
+     speak("Где искать «$mapQuery»? $options.")
+    }
+   }
+   return
+  }
   val choice = appChoice
   appChoice = null
   if (choice != null) {
@@ -398,6 +461,7 @@ class DialogueService : Service() {
   pendingPlan = null
   waitingForSpeech = null
   appChoice = null
+  mapChoice = null
   actionGeneration++
   sessionGeneration++
   cancelRequest()

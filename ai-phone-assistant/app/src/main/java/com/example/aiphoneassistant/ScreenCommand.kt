@@ -51,6 +51,28 @@ internal data class ScreenCommand(val app: String, val label: String) {
   fun launchTarget(raw: String): String? = launcher.matchEntire(withoutCourtesy(raw))?.groupValues?.get(1)?.let(::clean)
   fun key(value: String): String = value.lowercase(Locale.ROOT).replace('ё', 'е')
    .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+  private val mapNames = linkedMapOf(
+   "ru.yandex.yandexmaps" to Regex("""(?:яндекс(?:а)?\s+карт[а-я]*|yandex\s+maps)"""),
+   "com.google.android.apps.maps" to Regex("""(?:гугл\s+карт[а-я]*|google\s+maps)"""),
+   "ru.dublgis.dgismobile" to Regex("""(?:2\s*гис|2gis|два\s+гис|дубль\s*гис)""")
+  )
+  fun isMapPackage(pkg: String) = pkg in mapNames
+  fun namedMap(input: String): String? =
+   mapNames.entries.singleOrNull { (_, pattern) -> pattern.containsMatchIn(key(input)) }?.key
+
+  fun mapQuery(input: String): String? {
+   val text = withoutCourtesy(input)
+   val openAndFind = Regex("""^(?:открой|откройте|открыть|запусти)\s+(.+?)\s*(?:,\s*|\s+и\s+|\s+затем\s+|\s+потом\s+)(?:найди|поищи|найти)\s+(.+)$""", RegexOption.IGNORE_CASE)
+    .matchEntire(text)
+   if (openAndFind != null && (key(openAndFind.groupValues[1]) in setOf("карты", "карту") || namedMap(openAndFind.groupValues[1]) != null)) {
+    return clean(openAndFind.groupValues[2]).take(180).ifBlank { null }
+   }
+   val findIn = Regex("""^(?:найди|поищи|найти)\s+(.+?)\s+(?:в|на)\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(text)
+    ?: return null
+   if (key(findIn.groupValues[2]) !in setOf("карте", "картах") && namedMap(findIn.groupValues[2]) == null) return null
+   return clean(findIn.groupValues[1]).take(180).ifBlank { null }
+  }
+
   val taxiDestinationFields = setOf("куда поедете", "пункт назначения")
   private val ordinals = listOf(
    setOf("первое", "первый", "первый вариант", "первую", "номер один", "1"),

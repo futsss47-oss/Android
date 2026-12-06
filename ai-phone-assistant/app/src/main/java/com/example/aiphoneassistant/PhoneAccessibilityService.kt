@@ -81,7 +81,8 @@ class PhoneAccessibilityService : AccessibilityService() {
   cancelClick()
   val keys = labels.map(ScreenCommand::key).toSet()
   val destinationKeys = if (taxi) keys + ScreenCommand.taxiDestinationFields else keys
-  val deadline = android.os.SystemClock.elapsedRealtime() + if (mapRoute || taxi) 9500 else 6000
+  val started = android.os.SystemClock.elapsedRealtime()
+  val deadline = started + if (mapRoute || taxi) 9500 else 6000
   val isDestination = taxi || keys == destinationFields.toSet()
   fun finish(message: String) {
    cancelClick()
@@ -95,6 +96,8 @@ class PhoneAccessibilityService : AccessibilityService() {
    var routeOpened = false
    var taxiOpened = false
    var destinationFilled = false
+   var checkedScreenshot = false
+   var visualDestinationWindow: Int? = null
    override fun run() {
     val root = rootInActiveWindow
     if (root != null) {
@@ -136,6 +139,20 @@ class PhoneAccessibilityService : AccessibilityService() {
         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
         ClickResult.NOT_READY -> Unit
        }
+       if (taxi && value.isNotBlank() && !destinationFilled && !checkedScreenshot &&
+        android.os.Build.VERSION.SDK_INT >= 34 && android.os.SystemClock.elapsedRealtime() - started >= 4500) {
+        checkedScreenshot = true
+        val expectedWindow = root.windowId
+        val running = this
+        try {
+         ScreenOcr.read(this@PhoneAccessibilityService, { pendingClick === running }) { text ->
+          val words = ScreenCommand.key(text)
+          if (ScreenCommand.taxiDestinationFields.any { words.contains(it) }) visualDestinationWindow = expectedWindow
+         }
+        } catch (_: Exception) {
+         // The existing accessibility search can still complete when capture is unavailable.
+        }
+       }
        if (!destinationFilled && !dismissedOffer && dismissOffer(root, targetPackage)) {
         dismissedOffer = true
         handler.postDelayed(this, 250)
@@ -171,6 +188,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
     else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант на экране.")
+    else if (visualDestinationWindow != null) finish("Вижу поле назначения, но Android не разрешил ввести в него адрес.")
     else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
    }
   }

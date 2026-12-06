@@ -39,5 +39,9 @@ fun main() {
  check(ScreenCommand.clarifyChoice("да", "Удали файл", "Удалить файл?") == null)
  check(ScreenCommand.key("Куда поедете?") in ScreenCommand.taxiDestinationFields)
  check(ScreenCommand.key("Точка посадки") !in ScreenCommand.taxiDestinationFields)
+ check(ScreenCommand.mapQuery("открой карты и найди вологодскую одиннадцать") == "вологодскую одиннадцать")
+ check(ScreenCommand.mapQuery("Найди ресторан в 2ГИС") == "ресторан")
+ check(ScreenCommand.namedMap("в Яндекс Картах") == "ru.yandex.yandexmaps")
+ check(ScreenCommand.mapQuery("Открой такси и найди адрес") == null)
  println("Command checks passed")
 }

@@ -36,6 +36,9 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           unzip -p "$apk" 'assets/vosk-model-small-ru-0.22/uuid' | grep -Fx 'vosk-model-small-ru-0.22'
           unzip -p "$apk" 'assets/vosk-model-small-ru-0.22/am/final.mdl' > /dev/null
+          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation ]]; then
+            unzip -p "$apk" 'assets/screen-ocr/rus.traineddata' > /dev/null
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: AIPhoneAssistant-debug-apk
@@ -98,7 +101,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Test launch after installing over 0.8.2
         env:
-          EXPECTED_VERSION: 0.9.6
+          EXPECTED_VERSION: 0.9.7
         uses: reactivecircus/android-emulator-runner@0a638108440efd5c7f980e6ba145dbcdd8f32009 # v2.37.0
         with:
           api-level: 35

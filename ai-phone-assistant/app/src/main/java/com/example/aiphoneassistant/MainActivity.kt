@@ -226,6 +226,21 @@ class MainActivity : Activity() {
   if (aiBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
+  val mapQuery = ScreenCommand.mapQuery(text)
+  if (mapQuery != null) {
+   val named = ScreenCommand.namedMap(text)
+   val maps = actions.mapApps().filter { named == null || it.component.packageName == named }
+   fun open(app: PhoneActions.InstalledApp) {
+    actions.executeVoice(actions.mapSearchPlan(app, mapQuery)) { message -> result.text = message }
+   }
+   when (maps.size) {
+    0 -> result.text = "Указанное приложение карт не установлено."
+    1 -> open(maps.single())
+    else -> AlertDialog.Builder(this).setTitle("Где искать «$mapQuery»?")
+     .setItems(maps.map { it.label }.toTypedArray()) { _, index -> open(maps[index]) }.show()
+   }
+   return
+  }
   val request = ++requestId
   val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
   val url = prefs.getString("url", "").orEmpty()

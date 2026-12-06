@@ -77,6 +77,13 @@ class PhoneActions(private val context: Context) {
   return memory.get(MemoryKind.PLACES, alias) ?: name
  }
 
+ internal fun mapApps(): List<InstalledApp> = installedApps()
+  .filter { ScreenCommand.isMapPackage(it.component.packageName) }.distinctBy { it.component.packageName }
+
+ internal fun mapSearchPlan(app: InstalledApp, value: String) = VoicePlan(
+  "sequence", app, "", "", "", listOf(VoiceStep("map_search", "", value))
+ )
+
  internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true }, callback: (String) -> Unit) {
   val selected = plan.app
   if (selected != null) require(installedApps().any { it.component == selected.component }) {
@@ -107,13 +114,26 @@ class PhoneActions(private val context: Context) {
          if (success) runStep(index + 1, message) else callback(message)
         }, isCurrent = isCurrent)
        }
-       "search_2gis" -> {
-        require(pkg == "ru.dublgis.dgismobile")
-        val link = Uri.Builder().scheme("dgis").authority("2gis.ru")
-         .appendPath("search").appendPath(rememberedPlace(step.value)).build()
+       "map_search" -> {
+        val query = rememberedPlace(step.value)
+        val link = when (pkg) {
+         "ru.dublgis.dgismobile" -> Uri.Builder().scheme("dgis").authority("2gis.ru")
+          .appendPath("search").appendPath(query).build()
+         "com.google.android.apps.maps" -> Uri.parse("https://www.google.com/maps/search/").buildUpon()
+          .appendQueryParameter("api", "1").appendQueryParameter("query", query).build()
+         "ru.yandex.yandexmaps" -> Uri.parse("https://yandex.ru/maps/").buildUpon()
+          .appendQueryParameter("text", query).build()
+         else -> throw IllegalArgumentException("Для этого приложения поиск не поддерживается.")
+        }
         val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
-        launcher.startActivity(Intent(Intent.ACTION_VIEW, link).setPackage(pkg))
-        runStep(index + 1, "Передал запрос «${step.value}» в поиск 2ГИС.")
+        try {
+         launcher.startActivity(Intent(Intent.ACTION_VIEW, link).setPackage(pkg))
+         runStep(index + 1, "Передал запрос «$query» в ${app.label}.")
+        } catch (error: android.content.ActivityNotFoundException) {
+         if (pkg != "ru.yandex.yandexmaps") throw error
+         launcher.startActivity(Intent(Intent.ACTION_VIEW, link))
+         runStep(index + 1, "Открыл поиск «$query» на сайте Яндекс Карт.")
+        }
        }
       }
      } catch (error: Exception) {
