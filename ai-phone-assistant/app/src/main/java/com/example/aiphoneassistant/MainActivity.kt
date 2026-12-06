@@ -139,7 +139,7 @@ class MainActivity : Activity() {
   val service = DialogueService.instance ?: return
   val proposal = service.pending ?: return
   if (proposal.action != "telegram_draft") return
-  showDraft(proposal) {
+  showDraft(proposal, isCurrent = { DialogueService.instance === service && service.pending === proposal }) {
    if (DialogueService.instance === service && service.pending === proposal) {
     service.takeAction()
     service.actionResponse("Черновик передан в Telegram")
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
   }
  }
 
- private fun showDraft(proposal: AiAction, done: () -> Unit) {
+ private fun showDraft(proposal: AiAction, isCurrent: () -> Boolean = { true }, done: () -> Unit) {
   val recipient = (memory.get(MemoryKind.CONTACTS, proposal.argument) ?: proposal.argument).trim()
   if (!recipient.startsWith("@")) {
    result.text = "Сохрани @username для «${proposal.argument}» в разделе «Память»."
@@ -156,6 +156,7 @@ class MainActivity : Activity() {
   AlertDialog.Builder(this).setTitle("Черновик для $recipient")
    .setMessage(proposal.reply)
    .setPositiveButton("Открыть в Telegram") { _, _ ->
+    if (!isCurrent()) return@setPositiveButton
     try {
      actions.openTelegramDraft(recipient.removePrefix("@"), proposal.reply)
      done()

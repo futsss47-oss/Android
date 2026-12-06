@@ -19,7 +19,7 @@ import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
 import kotlin.concurrent.thread
 
-class DialogueService : Service(), RecognitionListener {
+class DialogueService : Service() {
  companion object {
   internal const val START = "com.example.aiphoneassistant.START_DIALOGUE"
   internal const val STOP = "com.example.aiphoneassistant.STOP_DIALOGUE"
@@ -47,12 +47,30 @@ class DialogueService : Service(), RecognitionListener {
  }
  private val reloadVoice = Runnable { if (active) initializeTts() }
  private var busy = false
+ private var activeRequest: DialogueRequest? = null
+ private val requestDeadline = Runnable {
+  if (activeRequest != null) {
+   cancelRequest()
+   speak("DeepSeek не ответил вовремя. Повтори команду.")
+  }
+ }
+ private var actionGeneration = 0
+
+ private fun cancelRequest() {
+  val request = activeRequest ?: return
+  activeRequest = null
+  main.removeCallbacks(requestDeadline)
+  request.cancel()?.let { connection ->
+   thread(name = "cancel-dialogue-request") { connection.disconnect() }
+  }
+ }
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
  internal var pendingPlan: VoicePlan? = null
   private set
  private var active = false
+ private var sessionGeneration = 0
  internal var pending: AiAction? = null
   private set
 
@@ -62,7 +80,9 @@ class DialogueService : Service(), RecognitionListener {
   if (intent?.action == STOP) {
    finish("Диалог завершён")
   } else if (intent?.action == START && !active) {
+   val session = ++sessionGeneration
    lastRecognized = ""
+   history.clear()
    try {
     val manager = getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(NotificationChannel(
@@ -75,7 +95,8 @@ class DialogueService : Service(), RecognitionListener {
     voiceSettings.registerOnSharedPreferenceChangeListener(voiceSettingsListener)
     initializeTts()
     StorageService.unpack(this, "vosk-model-small-ru-0.22", "ru-speech",
-     ::startRecognition, { finish("Ошибка загрузки распознавания: ${it.message}") })
+     { loaded -> if (active && session == sessionGeneration) startRecognition(loaded) else loaded.close() },
+     { if (active && session == sessionGeneration) finish("Ошибка загрузки распознавания: ${it.message}") })
    } catch (error: Exception) {
     finish("Не удалось начать диалог: ${error.message}")
    }
@@ -100,7 +121,21 @@ class DialogueService : Service(), RecognitionListener {
   try {
    val engine = Recognizer(loaded, 16000f)
    recognizer = engine
-   speech = SpeechService(engine, 16000f).also { it.startListening(this) }
+   val session = sessionGeneration
+   val listener = object : RecognitionListener {
+    override fun onResult(hypothesis: String?) {
+     if (session == sessionGeneration) handleRecognition(hypothesis)
+    }
+    override fun onError(exception: Exception?) {
+     if (active && session == sessionGeneration) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
+    }
+    override fun onPartialResult(hypothesis: String?) {}
+    override fun onFinalResult(hypothesis: String?) {}
+    override fun onTimeout() {
+     if (active && session == sessionGeneration) finish("Распознавание остановлено")
+    }
+   }
+   speech = SpeechService(engine, 16000f).also { it.startListening(listener) }
    update("Слушаю")
   } catch (error: Exception) {
    finish("Микрофон недоступен: ${error.message}")
@@ -133,13 +168,13 @@ class DialogueService : Service(), RecognitionListener {
   tts = if (chosenEngine == null) TextToSpeech(this, onInit) else TextToSpeech(this, onInit, chosenEngine)
  }
 
- override fun onResult(hypothesis: String?) {
+ private fun handleRecognition(hypothesis: String?) {
   if (!active || busy) return
   val text = runCatching { JSONObject(hypothesis ?: "{}").optString("text").trim() }.getOrDefault("")
   if (text.isEmpty()) return
   lastRecognized = text.take(500)
   if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
-    "заверши диалог", "останови диалог", "стоп")) {
+    "заверши диалог", "заверши разговор", "останови диалог", "стоп")) {
    finish("Диалог завершён")
    return
   }
@@ -152,13 +187,18 @@ class DialogueService : Service(), RecognitionListener {
   val url = prefs.getString("url", "").orEmpty()
   val token = prefs.getString("token", "").orEmpty()
   val context = history.toList()
-  thread {
+  val request = DialogueRequest()
+  activeRequest = request
+  main.postDelayed(requestDeadline, 30_000)
+  thread(name = "dialogue-request") {
    val result = runCatching {
     val catalog = PhoneActions(this).voiceCatalog()
-    DeepSeekClient.plan(url, token, text, context, catalog)
+    DeepSeekClient.plan(url, token, text, context, catalog, request)
    }
    main.post {
-    if (!active) return@post
+    if (!active || activeRequest !== request) return@post
+    activeRequest = null
+    main.removeCallbacks(requestDeadline)
     result.fold({ propose(text, it) }, {
      speak("Ошибка DeepSeek. ${it.message.orEmpty()}")
     })
@@ -190,8 +230,27 @@ class DialogueService : Service(), RecognitionListener {
  internal fun takeAction(): AiAction? = pending.also { pending = null }
 
  internal fun executePlan(actions: PhoneActions, plan: VoicePlan) {
-  try { actions.executeVoice(plan) { message -> if (active) actionResponse(message) } }
-  catch (error: Exception) { actionResponse("Не удалось выполнить. ${error.message.orEmpty()}") }
+  if (!active) return
+  val generation = ++actionGeneration
+  val text = pendingText
+  busy = true
+  speech?.setPause(true)
+  val deadline = Runnable {
+   if (active && generation == actionGeneration) {
+    actionGeneration++
+    PhoneAccessibilityService.instance?.cancelClick()
+    respond(text, "Команда не завершилась вовремя.")
+   }
+  }
+  fun complete(message: String) {
+   if (!active || generation != actionGeneration) return
+   actionGeneration++
+   main.removeCallbacks(deadline)
+   respond(text, message)
+  }
+  main.postDelayed(deadline, 12_000)
+  try { actions.executeVoice(plan, ::complete) }
+  catch (error: Exception) { complete("Не удалось выполнить. ${error.message.orEmpty()}") }
  }
 
  internal fun actionResponse(message: String) {
@@ -239,18 +298,11 @@ class DialogueService : Service(), RecognitionListener {
 
  private fun resumeListening() {
   waitingForSpeech = null
+  if (!active) return
   busy = false
   speech?.reset()
   speech?.setPause(false)
- }
-
- override fun onPartialResult(hypothesis: String?) {}
- override fun onFinalResult(hypothesis: String?) {}
- override fun onError(exception: Exception?) {
-  if (active) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
- }
- override fun onTimeout() {
-  if (active) finish("Распознавание остановлено")
+  if (!lastStatus.endsWith("\nСлушаю")) update("$lastStatus\nСлушаю")
  }
 
  private fun update(message: String) {
@@ -263,15 +315,21 @@ class DialogueService : Service(), RecognitionListener {
  }
 
  private fun finish(message: String) {
-  active = false
-  if (instance === this) instance = null
+  releaseSession()
   update(message)
   stopSelf()
  }
 
- override fun onDestroy() {
+ private fun releaseSession() {
+  if (active) PhoneAccessibilityService.instance?.cancelClick()
   active = false
-  PhoneAccessibilityService.instance?.cancelClick()
+  busy = false
+  pending = null
+  pendingPlan = null
+  waitingForSpeech = null
+  actionGeneration++
+  sessionGeneration++
+  cancelRequest()
   if (instance === this) instance = null
   voiceGeneration++
   voiceSettings.unregisterOnSharedPreferenceChangeListener(voiceSettingsListener)
@@ -281,7 +339,16 @@ class DialogueService : Service(), RecognitionListener {
   model?.close()
   tts?.stop()
   tts?.shutdown()
+  speech = null
+  recognizer = null
+  model = null
+  tts = null
+  ttsReady = false
   stopForeground(STOP_FOREGROUND_REMOVE)
+ }
+
+ override fun onDestroy() {
+  releaseSession()
   observer?.invoke()
   super.onDestroy()
  }

@@ -21,9 +21,26 @@ data class AiAction(val action: String, val argument: String, val reply: String 
 
 internal data class DialogueTurn(val role: String, val content: String)
 
+internal class DialogueRequest {
+ private var cancelled = false
+ private var connection: HttpURLConnection? = null
+
+ @Synchronized fun attach(value: HttpURLConnection) {
+  check(!cancelled) { "Запрос отменён" }
+  connection = value
+ }
+
+ @Synchronized fun detach() { connection = null }
+
+ @Synchronized fun cancel(): HttpURLConnection? {
+  cancelled = true
+  return connection.also { connection = null }
+ }
+}
+
 object DeepSeekClient {
  internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
-  catalog: VoiceCatalog): VoicePlan {
+  catalog: VoiceCatalog, cancellation: DialogueRequest? = null): VoicePlan {
   require(command.length in 1..500) { "Команда должна содержать не больше 500 символов." }
   val apps = JSONArray()
   catalog.apps.forEachIndexed { i, app ->
@@ -33,7 +50,7 @@ object DeepSeekClient {
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
    .put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
-  val obj = request(base, token, input)
+  val obj = request(base, token, input, cancellation)
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
   require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down"))
@@ -57,7 +74,7 @@ object DeepSeekClient {
   return VoicePlan(action, app, target, value, reply)
  }
 
- private fun request(base: String, token: String, input: JSONObject): JSONObject {
+ private fun request(base: String, token: String, input: JSONObject, cancellation: DialogueRequest?): JSONObject {
   val uri = android.net.Uri.parse(base.trim())
   require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.encodedAuthority?.contains("@") != true && uri.query == null && uri.fragment == null) { "Нужен HTTPS-адрес сервера" }
   require(token.isNotBlank()) { "Введите токен доступа к серверу" }
@@ -72,6 +89,7 @@ object DeepSeekClient {
    instanceFollowRedirects = false
   }
   try {
+   cancellation?.attach(connection)
    val payload = input.toString().toByteArray(Charsets.UTF_8)
    connection.outputStream.use { it.write(payload) }
    val status = connection.responseCode
@@ -84,7 +102,10 @@ object DeepSeekClient {
    })
    val response = connection.inputStream.bufferedReader().use { it.readText() }
    return JSONObject(response)
-  } finally { connection.disconnect() }
+  } finally {
+   cancellation?.detach()
+   connection.disconnect()
+  }
  }
 }
 
