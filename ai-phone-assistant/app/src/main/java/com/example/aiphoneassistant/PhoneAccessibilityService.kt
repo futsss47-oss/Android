@@ -42,6 +42,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   }
   val click = object : Runnable {
    var targetSeen = false
+   var dismissedOffer = false
    override fun run() {
     if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
@@ -57,7 +58,9 @@ class PhoneAccessibilityService : AccessibilityService() {
        when (findAndClick(root, targetPackage, expected)) {
         ClickResult.CLICKED -> { finish("Нажал «$label».", clicked = true); return }
         ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
-        ClickResult.NOT_READY -> Unit
+        ClickResult.NOT_READY -> if (!dismissedOffer) {
+         dismissedOffer = dismissOffer(root, targetPackage)
+        }
        }
       }
      } finally { root.recycle() }
@@ -77,8 +80,9 @@ class PhoneAccessibilityService : AccessibilityService() {
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
   val keys = labels.map(ScreenCommand::key).toSet()
+  val destinationKeys = if (taxi) keys + ScreenCommand.taxiDestinationFields else keys
   val deadline = android.os.SystemClock.elapsedRealtime() + if (mapRoute || taxi) 9500 else 6000
-  val isDestination = keys == destinationFields.toSet()
+  val isDestination = taxi || keys == destinationFields.toSet()
   fun finish(message: String) {
    cancelClick()
    notifyUser(message)
@@ -86,6 +90,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   }
   val task = object : Runnable {
    var targetSeen = false
+   var dismissedOffer = false
    var destinationOpened = false
    var routeOpened = false
    var taxiOpened = false
@@ -109,15 +114,15 @@ class PhoneAccessibilityService : AccessibilityService() {
          ClickResult.NOT_READY -> Unit
         }
        }
-       val alt = if (destinationOpened && taxi) keys + setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
-        else if (destinationOpened) keys + setOf("поиск адреса", "введите адрес") else keys
+       val alt = if (destinationOpened && taxi) destinationKeys + setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
+        else if (destinationOpened) destinationKeys + setOf("поиск адреса", "введите адрес") else destinationKeys
        if (destinationFilled) {
         when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
          ClickResult.CLICKED -> { finish(if (taxi) "Выбрал адрес назначения. Проверь маршрут в Яндекс Go." else "Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
          ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант на экране."); return }
          ClickResult.NOT_READY -> Unit
         }
-       } else if (value.isNotBlank()) when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened)) {
+       } else if (value.isNotBlank()) when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened, taxi)) {
         ClickResult.CLICKED -> {
          if (mapRoute || taxi) {
           destinationFilled = true
@@ -131,8 +136,13 @@ class PhoneAccessibilityService : AccessibilityService() {
         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
         ClickResult.NOT_READY -> Unit
        }
+       if (!destinationFilled && !dismissedOffer && dismissOffer(root, targetPackage)) {
+        dismissedOffer = true
+        handler.postDelayed(this, 250)
+        return
+       }
        if (!destinationFilled && isDestination && !destinationOpened) {
-        for (label in keys) {
+        for (label in destinationKeys) {
          when (findAndClick(root, targetPackage, label)) {
           ClickResult.CLICKED -> {
            destinationOpened = true
@@ -168,7 +178,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   handler.postDelayed(task, 250)
  }
 
- private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false): ClickResult {
+ private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false, taxi: Boolean = false): ClickResult {
   val matches = mutableListOf<AccessibilityNodeInfo>()
   var visited = 0
   var incomplete = false
@@ -177,14 +187,17 @@ class PhoneAccessibilityService : AccessibilityService() {
     node.packageName?.toString() != targetPackage) return
    if (++visited > 500 || depth > 30) { incomplete = true; return }
    val labeledBy = node.labeledBy
-   val names = try { listOf(node.hintText, node.contentDescription, labeledBy?.text).mapNotNull {
+   val names = try { listOf(node.hintText, node.contentDescription, labeledBy?.text,
+    node.text?.takeIf { taxi && ScreenCommand.key(it.toString()) in ScreenCommand.taxiDestinationFields }).mapNotNull {
     it?.toString()?.takeIf(String::isNotBlank)
    } } finally { labeledBy?.recycle() }
    if (node.isEditable && !node.isPassword && node.isEnabled &&
     (node.inputType and android.text.InputType.TYPE_MASK_CLASS) in setOf(android.text.InputType.TYPE_NULL, android.text.InputType.TYPE_CLASS_TEXT) &&
     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } &&
     (names.any { ScreenCommand.key(it) in labels } || (allowFocused && node.isFocused && names.isEmpty())) &&
-    names.all(ScreenCommand::isDraftField)
+    names.all(ScreenCommand::isDraftField) && (!taxi || names.none {
+     ScreenCommand.key(it) in setOf("точка посадки", "откуда", "адрес подачи", "место посадки")
+    })
    ) matches.add(AccessibilityNodeInfo.obtain(node))
    for (i in 0 until node.childCount) {
     if (matches.size > 1 || incomplete) break
@@ -208,6 +221,31 @@ class PhoneAccessibilityService : AccessibilityService() {
      ClickResult.CLICKED else ClickResult.NOT_READY
    } finally { foreground?.recycle() }
   } finally { matches.forEach { it.recycle() } }
+ }
+
+ private fun dismissOffer(root: AccessibilityNodeInfo, pkg: String): Boolean {
+  var visited = 0
+  fun dismiss(node: AccessibilityNodeInfo, depth: Int): Boolean {
+   if (++visited > 300 || depth > 20 || !node.isVisibleToUser || node.packageName?.toString() != pkg) return false
+   val pane = if (android.os.Build.VERSION.SDK_INT >= 28) node.paneTitle?.toString().orEmpty() else ""
+   val label = listOf(node.text, node.contentDescription, pane).joinToString(" ") { it?.toString().orEmpty() }
+   if (Regex("реклам|акци|спецпредлож|промо").containsMatchIn(ScreenCommand.key(label))) {
+    for (name in listOf("закрыть рекламу", "закрыть предложение", "закрыть", "пропустить", "позже")) {
+     when (findAndClick(node, pkg, name)) {
+      ClickResult.CLICKED -> return true
+      ClickResult.AMBIGUOUS -> return false
+      ClickResult.NOT_READY -> Unit
+     }
+    }
+   }
+   for (index in 0 until node.childCount) {
+    if (visited >= 300) break
+    val child = node.getChild(index) ?: continue
+    try { if (dismiss(child, depth + 1)) return true } finally { child.recycle() }
+   }
+   return false
+  }
+  return dismiss(root, 0)
  }
 
  private enum class ClickResult { CLICKED, AMBIGUOUS, NOT_READY }

@@ -27,5 +27,17 @@ fun main() {
  check(ScreenCommand.taxiAddress("вызови такси на вологодскую 11") == "на вологодскую 11")
  check(ScreenCommand.taxiAddress("Дипсик, закажи мне такси") == "")
  check(ScreenCommand.taxiAddress("где посмотреть тарифы такси") == null)
- println("26 command checks passed")
+ val hotelRequest = "Найди отели в Шанхае"
+ val selected = checkNotNull(ScreenCommand.clarifyChoice("второе", hotelRequest, "Booking или Trip.com?"))
+ check(selected.startsWith("Выбираю «Trip.com»."))
+ check(hotelRequest in selected)
+ check(ScreenCommand.isShanghaiHotelRequest(hotelRequest))
+ check(ScreenCommand.namesTripCom(selected.substringBefore(" Исходная задача:")))
+ val first = checkNotNull(ScreenCommand.clarifyChoice("первое", hotelRequest, "Booking или Trip.com?"))
+ check(!ScreenCommand.namesTripCom(first.substringBefore(" Исходная задача:")))
+ check(ScreenCommand.clarifyChoice("третье", hotelRequest, "Booking или Trip.com?") == null)
+ check(ScreenCommand.clarifyChoice("да", "Удали файл", "Удалить файл?") == null)
+ check(ScreenCommand.key("Куда поедете?") in ScreenCommand.taxiDestinationFields)
+ check(ScreenCommand.key("Точка посадки") !in ScreenCommand.taxiDestinationFields)
+ println("Command checks passed")
 }

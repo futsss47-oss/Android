@@ -51,6 +51,41 @@ internal data class ScreenCommand(val app: String, val label: String) {
   fun launchTarget(raw: String): String? = launcher.matchEntire(withoutCourtesy(raw))?.groupValues?.get(1)?.let(::clean)
   fun key(value: String): String = value.lowercase(Locale.ROOT).replace('ё', 'е')
    .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+  val taxiDestinationFields = setOf("куда поедете", "пункт назначения")
+  private val ordinals = listOf(
+   setOf("первое", "первый", "первый вариант", "первую", "номер один", "1"),
+   setOf("второе", "второй", "второй вариант", "вторую", "номер два", "2"),
+   setOf("третье", "третий", "третий вариант", "третью", "номер три", "3")
+  )
+
+  fun clarifyChoice(input: String, request: String, question: String): String? {
+   if (!question.trimEnd().endsWith("?")) return null
+   val answer = key(input)
+   val choice = ordinals.indexOfFirst { answer in it }
+   val options = question.substringAfterLast('!').trim()
+   if (choice >= 0) {
+    val alternatives = options.trimEnd('?').split(Regex("""\s+или\s+""", RegexOption.IGNORE_CASE))
+    val numbered = Regex("""(?:^|\s)[123][).:]\s+""").containsMatchIn(question)
+    if (!numbered && alternatives.size <= choice.coerceAtLeast(1)) return null
+    val selected = alternatives.getOrNull(choice)?.trim()?.takeIf { alternatives.size > 1 }
+    val verbatim = selected?.replaceFirst(Regex("""^(?:открыть|выбрать|использовать|искать (?:в|на))\s+""", RegexOption.IGNORE_CASE), "")
+     ?.trim('«', '»', '"')
+    val prefix = if (verbatim.isNullOrBlank()) "Выбираю вариант ${choice + 1}." else "Выбираю «$verbatim»."
+    return "$prefix Исходная задача: ${request.take(250)}. Предложенные варианты: ${question.take(170)}".take(500)
+   }
+   if (answer !in setOf("да", "давай", "подтверждаю") || !key(options).startsWith("открыть ")) return null
+   return "Да, ${options.take(160)} Исходная задача: ${request.take(250)}".take(500)
+  }
+
+  fun isShanghaiHotelRequest(input: String): Boolean {
+   val words = key(input)
+   return Regex("""(?:^| )отел[ьяеи](?: |$)""").containsMatchIn(words) &&
+    Regex("""(?:^| )ш[ао]нха[йяе](?: |$)""").containsMatchIn(words)
+  }
+
+  fun namesTripCom(input: String): Boolean =
+   Regex("""(?:^| )(?:trip com|трип ком|трипком)(?: |$)""").containsMatchIn(key(input))
+
   fun isDraftField(value: String): Boolean {
    val field = key(value)
    return field.length in 1..120 && !Regex("парол|password|passcode|security code|verification|одноразов|код|pin|cvv|cvc|номер карт|card number|платеж|payment|сумм")

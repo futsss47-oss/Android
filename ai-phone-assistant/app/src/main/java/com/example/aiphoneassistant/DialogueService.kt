@@ -67,6 +67,7 @@ class DialogueService : Service() {
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
+ private var appChoice: Pair<String, List<PhoneActions.InstalledApp>>? = null
  internal var pendingPlan: VoicePlan? = null
   private set
  private var active = false
@@ -182,6 +183,48 @@ class DialogueService : Service() {
   pendingPlan = null
   busy = true
   speech?.setPause(true)
+  val actions = PhoneActions(this)
+  val choice = appChoice
+  appChoice = null
+  if (choice != null) {
+   val (alias, options) = choice
+   val selected = options.singleOrNull { spokenKey(it.label) == spokenKey(text) } ?: when (spokenKey(text)) {
+    "первое", "первый", "первый вариант" -> options.firstOrNull()
+    "второе", "второй", "второй вариант" -> options.getOrNull(1)
+    else -> null
+   }
+   if (selected != null) {
+    AssistantMemory(this).save(MemoryKind.APPS, alias, selected.component.flattenToString())
+    propose(text, VoicePlan("open_app", selected, "", "", ""))
+    return
+   }
+  }
+  val previousQuestion = history.lastOrNull()?.takeIf { it.role == "assistant" }?.content
+  val previousRequest = history.getOrNull(history.lastIndex - 1)?.takeIf { it.role == "user" }?.content
+  val resolved = if (previousQuestion != null && previousRequest != null)
+   ScreenCommand.clarifyChoice(text, previousRequest, previousQuestion) else null
+  val hotelRequest = if (resolved != null) previousRequest.orEmpty() else text
+  val hotelProvider = resolved?.substringBefore(" Исходная задача:") ?: text
+  if (ScreenCommand.isShanghaiHotelRequest(hotelRequest) && ScreenCommand.namesTripCom(hotelProvider)) {
+   propose(text, VoicePlan("shanghai_hotels", null, "", "", ""))
+   return
+  }
+  val alias = ScreenCommand.launchTarget(text)
+  if (alias != null) {
+   val candidates = actions.spokenAppCandidates(alias)
+   val remembered = AssistantMemory(this).get(MemoryKind.APPS, alias)
+   val preferred = candidates.singleOrNull { it.component.flattenToString() == remembered }
+   val exact = preferred ?: candidates.singleOrNull()
+   if (exact != null) {
+    propose(text, VoicePlan("open_app", exact, "", "", ""))
+    return
+   }
+   if (candidates.size > 1) {
+    appChoice = alias to candidates.take(2)
+    respond(text, "Открыть первое — ${candidates[0].label} или второе — ${candidates[1].label}?")
+    return
+   }
+  }
   update("DeepSeek разбирает команду…")
   val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
   val url = prefs.getString("url", "").orEmpty()
@@ -193,7 +236,7 @@ class DialogueService : Service() {
   thread(name = "dialogue-request") {
    val result = runCatching {
     val catalog = PhoneActions(this).voiceCatalog()
-    DeepSeekClient.plan(url, token, text, context, catalog, request)
+    DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request)
    }
    main.post {
     if (!active || activeRequest !== request) return@post
@@ -249,7 +292,10 @@ class DialogueService : Service() {
    respond(text, message)
   }
   main.postDelayed(deadline, 12_000)
-  try { actions.executeVoice(plan, { active && generation == actionGeneration }, ::complete) }
+  try {
+   if (plan.action == "shanghai_hotels") complete(actions.openShanghaiHotels())
+   else actions.executeVoice(plan, { active && generation == actionGeneration }, ::complete)
+  }
   catch (error: Exception) { complete("Не удалось выполнить. ${error.message.orEmpty()}") }
  }
 
@@ -327,6 +373,7 @@ class DialogueService : Service() {
   pending = null
   pendingPlan = null
   waitingForSpeech = null
+  appChoice = null
   actionGeneration++
   sessionGeneration++
   cancelRequest()

@@ -22,6 +22,8 @@ class MainActivity : Activity() {
  private lateinit var sessionLabel: TextView
  private lateinit var draft: Button
  private val speechRequest = 100
+ private val compareSpeechRequest = 102
+ private var comparedVosk = ""
  private val aiSpeechRequest = 101
  private var aiBusy = false
  private var listening = false
@@ -89,6 +91,11 @@ class MainActivity : Activity() {
   addButton("Выполнить через DeepSeek") { askDeepSeek() }
   addButton("Выполнить без ИИ") { runCommand(command.text.toString()) }
   addButton("Диктовать текст") { recognizeSpeech(speechRequest) }
+  addButton("Сравнить распознавание") {
+   comparedVosk = DialogueService.lastRecognized
+   if (comparedVosk.isBlank()) result.text = "Сначала произнеси фразу в голосовом диалоге и останови его кнопкой."
+   else recognizeSpeech(compareSpeechRequest)
+  }
   heading("Настройки", 18f, 16)
   addButton("Русский голос") { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
   addButton("Память помощника") { startActivity(Intent(this, MemoryActivity::class.java)) }
@@ -249,7 +256,7 @@ class MainActivity : Activity() {
    val speech = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-    putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажите команду")
+    putExtra(RecognizerIntent.EXTRA_PROMPT, if (requestCode == compareSpeechRequest) "Повтори ту же фразу" else "Скажите команду")
    }
    startActivityForResult(speech, requestCode)
    listening = true
@@ -261,11 +268,12 @@ class MainActivity : Activity() {
  @Deprecated("Legacy speech recognition callback")
  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
   super.onActivityResult(requestCode, resultCode, data)
-  if (requestCode != speechRequest && requestCode != aiSpeechRequest) return
+  if (requestCode != speechRequest && requestCode != aiSpeechRequest && requestCode != compareSpeechRequest) return
   listening = false
   if (resultCode == RESULT_OK) {
    val phrase = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
    command.setText(phrase)
+   if (requestCode == compareSpeechRequest) result.text = "Vosk: $comparedVosk\nСистемная диктовка: $phrase"
    if (requestCode == aiSpeechRequest) askDeepSeek()
   }
  }

@@ -162,6 +162,25 @@ class PhoneActions(private val context: Context) {
   }
  }
 
+ internal fun openShanghaiHotels(): String {
+  val link = Uri.parse("https://ru.trip.com/hotels/shanghai-hotels-list-2/")
+  val open = Intent(Intent.ACTION_VIEW, link)
+  val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(PhoneAccessibilityService.instance))
+  return try {
+   launcher.startActivity(Intent(open).setPackage("ctrip.english"))
+   "Открываю отели Шанхая в Trip.com."
+  } catch (_: android.content.ActivityNotFoundException) {
+   launcher.startActivity(open)
+   "Открываю страницу отелей Шанхая на Trip.com."
+  }
+ }
+
+ internal fun spokenAppCandidates(name: String): List<InstalledApp> {
+  if (spokenKey(name) !in setOf("хапп", "хап", "хаппа", "хаб")) return emptyList()
+  val known = installedApps().filter { spokenKey(it.label) in setOf("happ", "hub", "хапп", "хаб") }
+  return (appMatches(name) + known).distinctBy { it.component.packageName }
+ }
+
  internal fun appLabel(component: String): String =
   installedApps().firstOrNull { it.component.flattenToString() == component }?.label ?: component.substringBefore('/')
 
