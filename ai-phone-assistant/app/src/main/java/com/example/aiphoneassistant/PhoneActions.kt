@@ -151,7 +151,7 @@ class PhoneActions(private val context: Context) {
    "click" -> {
     val app = requireNotNull(selected)
     require(ScreenCommand.isNavigationLabel(plan.target)) { "Эту кнопку нужно нажать вручную." }
-    startScreen(app).clickAfterLaunch(app.component.packageName, plan.target, callback)
+    startScreen(app).clickAfterLaunch(app.component.packageName, plan.target, callback, isCurrent = isCurrent)
    }
    "fill" -> {
     val app = requireNotNull(selected)

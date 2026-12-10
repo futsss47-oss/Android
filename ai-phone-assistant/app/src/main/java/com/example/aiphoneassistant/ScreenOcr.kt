@@ -12,33 +12,57 @@ internal object ScreenOcr {
  private val background = Executors.newSingleThreadExecutor()
 
  fun read(service: PhoneAccessibilityService, isCurrent: () -> Boolean, done: (String) -> Unit) {
-  if (Build.VERSION.SDK_INT < 34) { done("Чтение окна доступно с Android 14."); return }
-  val root = service.rootInActiveWindow
-  if (root == null) { done("Активное окно недоступно."); return }
-  val windowId = try { root.windowId } finally { root.recycle() }
-  service.takeScreenshotOfWindow(windowId, service.mainExecutor,
-   object : AccessibilityService.TakeScreenshotCallback {
-    override fun onFailure(errorCode: Int) {
-     if (isCurrent()) done("Android не разрешил снять активное окно. Код: $errorCode.")
-    }
+  val snapshot = VisibleScreen.snapshot(service)
+  if (snapshot == null) { done("Активное окно недоступно."); return }
+  if (Build.VERSION.SDK_INT < 34) {
+   done(snapshot.labels.joinToString("\n").ifBlank { "Android не передаёт подписи. Чтение изображения доступно с Android 14." })
+   return
+  }
+  capture(service, snapshot.windowId, isCurrent,
+   work = { image ->
+    val text = runCatching { recognize(service, image) }.getOrDefault("")
+    val icons = VisibleScreen.findIcons(image,snapshot).map { it.icon.label }.distinct()
+    VisibleScreen.describe(snapshot.labels, text, icons)
+   },
+   failed = {
+    val labels = snapshot.labels.joinToString("\n")
+    done(if (labels.isBlank()) "Android не предоставил изображение окна, и доступных подписей нет."
+     else "Доступные подписи:\n$labels\nИзображение окна недоступно.")
+   },
+   done = { result -> if (VisibleScreen.isSameForeground(service,snapshot)) done(result)
+    else done("Экран сменился до окончания чтения.") })
+ }
 
-    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-     val buffer = result.hardwareBuffer
-     if (!isCurrent()) { buffer.close(); return }
-     background.execute {
-      val text = runCatching {
-       val image = try {
-        val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-         ?: error("Изображение окна недоступно.")
-        try { hardware.copy(Bitmap.Config.ARGB_8888, false) ?: error("Не удалось прочитать изображение.") }
-        finally { hardware.recycle() }
-       } finally { buffer.close() }
-       try { recognize(service, image) } finally { image.recycle() }
-      }.getOrElse { "Не удалось распознать текст окна." }
-      service.mainExecutor.execute { if (isCurrent()) done(text) }
+ fun <T> capture(service: PhoneAccessibilityService, windowId: Int, isCurrent: () -> Boolean,
+  work: (Bitmap) -> T, failed: () -> Unit, done: (T) -> Unit) {
+  if (Build.VERSION.SDK_INT < 34) { if (isCurrent()) failed(); return }
+  try {
+   service.takeScreenshotOfWindow(windowId, service.mainExecutor,
+    object : AccessibilityService.TakeScreenshotCallback {
+     override fun onFailure(errorCode: Int) {
+      if (isCurrent()) failed()
      }
-    }
-   })
+     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+      val buffer = result.hardwareBuffer
+      if (!isCurrent()) { buffer.close(); return }
+      background.execute {
+       val output = runCatching {
+        val image = try {
+         val hardware = Bitmap.wrapHardwareBuffer(buffer,result.colorSpace) ?: error("No image")
+         try {
+          check(hardware.width.toLong() * hardware.height <= 16_000_000)
+          hardware.copy(Bitmap.Config.ARGB_8888,false) ?: error("No image")
+         } finally { hardware.recycle() }
+        } finally { buffer.close() }
+        try { work(image) } finally { image.recycle() }
+       }
+       service.mainExecutor.execute {
+        if (isCurrent()) output.fold(done) { failed() }
+       }
+      }
+     }
+    })
+  } catch (_: Exception) { if (isCurrent()) failed() }
  }
 
  private fun recognize(context: Context, image: Bitmap): String {
@@ -55,8 +79,7 @@ internal object ScreenOcr {
    check(tess.init(root.absolutePath, "rus"))
    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
    tess.setImage(image)
-   val text = tess.getUTF8Text().orEmpty().trim().take(500)
-   if (text.isBlank()) "На экране не нашёл читаемого текста." else text
+   tess.getUTF8Text().orEmpty().trim().take(650)
   } finally { tess.recycle() }
  }
 }

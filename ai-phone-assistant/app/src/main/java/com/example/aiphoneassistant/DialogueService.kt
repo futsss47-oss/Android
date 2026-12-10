@@ -35,6 +35,7 @@ class DialogueService : Service() {
 
  private val main = Handler(Looper.getMainLooper())
  private val history = mutableListOf<DialogueTurn>()
+ private val vpn by lazy { VpnController(this) }
  private var model: Model? = null
  private var recognizer: Recognizer? = null
  private var speech: SpeechService? = null
@@ -123,7 +124,7 @@ class DialogueService : Service() {
    lastRecognized = ""
    history.clear()
    try {
-    val manager = getSystemService(NotificationManager::class.java)
+    val manager = requireNotNull(getSystemService(NotificationManager::class.java))
     manager.createNotificationChannel(NotificationChannel(
      "voice_dialogue", "Голосовой диалог", NotificationManager.IMPORTANCE_LOW
     ))
@@ -258,7 +259,27 @@ class DialogueService : Service() {
   suspendStandby()
   speech?.setPause(true)
   val actions = PhoneActions(this)
-  if (spokenKey(text) in setOf("прочитай экран", "что на экране", "прочитай текст на экране")) {
+  val vpnRequest = VpnCommands.parse(text) ?: vpn.followUp(text)
+  if (vpnRequest != null) {
+   appChoice = null
+   mapChoice = null
+   runDeviceCommand("Проверяю VPN…") { current, done ->
+    vpn.run(vpnRequest, current, done)
+   }
+   return
+  }
+  val closeRequest = AppCloseCommand.parse(text)
+  if (closeRequest != null) {
+   vpn.cancel()
+   appChoice = null
+   mapChoice = null
+   runDeviceCommand("Проверяю активное приложение…") { current, done ->
+    AppClose.execute(this, closeRequest, isCurrent = current, callback = done)
+   }
+   return
+  }
+  vpn.cancel()
+  if (ScreenReadRequest.matches(text)) {
    val service = PhoneAccessibilityService.instance
    if (service == null) { speak("Включи доступ к управлению экраном."); return }
    val generation = ++actionGeneration
@@ -269,14 +290,16 @@ class DialogueService : Service() {
      speak("Чтение экрана не завершилось вовремя.")
     }
    }
-   update("Читаю текст активного окна…")
+   update("Считываю активный экран…")
    main.postDelayed(timer, 10_000)
    try {
     ScreenOcr.read(service, current) { result ->
-     main.removeCallbacks(timer)
-     actionGeneration++
-     if (tts?.voice?.isNetworkConnectionRequired == false) speak(result)
-     else { update(result); resumeListening() }
+     if (current()) {
+      main.removeCallbacks(timer)
+      actionGeneration++
+      if (tts?.voice?.isNetworkConnectionRequired == false) speak(result)
+      else { update(result); resumeListening() }
+     }
     }
    } catch (_: Exception) {
     main.removeCallbacks(timer)
@@ -389,6 +412,30 @@ class DialogueService : Service() {
     })
    }
   }
+ }
+
+ private fun runDeviceCommand(progress: String,
+  action: (isCurrent: () -> Boolean, done: (String) -> Unit) -> Unit) {
+  val generation = ++actionGeneration
+  val current = { active && generation == actionGeneration }
+  val timer = Runnable {
+   if (current()) {
+    actionGeneration++
+    vpn.cancel()
+    speak("Не удалось подтвердить результат вовремя.")
+   }
+  }
+  update(progress)
+  main.postDelayed(timer, 20_000)
+  fun complete(message: String) {
+   if (!current()) return
+   main.removeCallbacks(timer)
+   actionGeneration++
+   // Device status and installed VPN choices stay out of DeepSeek's dialogue history.
+   speak(message)
+  }
+  try { action(current, ::complete) }
+  catch (_: Exception) { complete("Android не разрешил выполнить команду.") }
  }
 
  private fun propose(text: String, plan: VoicePlan) {
@@ -508,7 +555,7 @@ class DialogueService : Service() {
     pending != null -> "Откройте помощник, чтобы продолжить"
     else -> "Диалог активен"
    }
-   getSystemService(NotificationManager::class.java).notify(64, notification(notificationText))
+   getSystemService(NotificationManager::class.java)?.notify(64, notification(notificationText))
   }
   observer?.invoke()
  }
@@ -520,7 +567,10 @@ class DialogueService : Service() {
  }
 
  private fun releaseSession() {
-  if (active) PhoneAccessibilityService.instance?.cancelClick()
+  if (active) {
+   PhoneAccessibilityService.instance?.cancelClick()
+   vpn.cancel()
+  }
   active = false
   busy = false
   suspendStandby()

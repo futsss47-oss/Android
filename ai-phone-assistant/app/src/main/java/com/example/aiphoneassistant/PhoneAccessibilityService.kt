@@ -33,7 +33,9 @@ class PhoneAccessibilityService : AccessibilityService() {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
   val expected = ScreenCommand.key(label)
-  val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+  val visualIcon = VisualIconMatcher.fromCommand(expected)
+  val started = android.os.SystemClock.elapsedRealtime()
+  val deadline = started + 5000
   fun finish(message: String, clicked: Boolean = false) {
    cancelClick()
    notifyUser(message)
@@ -43,6 +45,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   val click = object : Runnable {
    var targetSeen = false
    var dismissedOffer = false
+   var visualChecked = false
    override fun run() {
     if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
@@ -60,6 +63,41 @@ class PhoneAccessibilityService : AccessibilityService() {
         ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
         ClickResult.NOT_READY -> if (!dismissedOffer) {
          dismissedOffer = dismissOffer(root, targetPackage)
+        }
+       }
+       if (visualIcon != null && visualIcon.clickable && !visualChecked &&
+        android.os.Build.VERSION.SDK_INT >= 34 && android.os.SystemClock.elapsedRealtime() >= started + 1250) {
+        visualChecked = true
+        val snapshot = VisibleScreen.snapshot(this@PhoneAccessibilityService)
+        if (snapshot != null && snapshot.pkg == targetPackage && snapshot.buttons.isNotEmpty()) {
+         val step = this
+         val current = { pendingClick === step && isCurrent() }
+         fun keepLooking() { if (current()) handler.postDelayed(step,200) }
+         ScreenOcr.capture(this@PhoneAccessibilityService,snapshot.windowId,current,
+          work = { image -> VisibleScreen.findIcons(image,snapshot).filter { it.icon == visualIcon } },
+          failed = ::keepLooking,
+          done = { hits ->
+           if (hits.size > 1) finish("Вижу несколько значков «$label». Нажми нужный вручную.")
+           else if (hits.size != 1) keepLooking()
+           else handler.postDelayed({
+            if (current() && android.os.SystemClock.elapsedRealtime() >= deadline) keepLooking()
+            else if (current()) {
+             val fresh = VisibleScreen.snapshot(this@PhoneAccessibilityService)
+             if (fresh != snapshot) keepLooking()
+             else ScreenOcr.capture(this@PhoneAccessibilityService,snapshot.windowId,current,
+              work = { image -> VisibleScreen.findIcons(image,snapshot).filter { it.icon == visualIcon } },
+              failed = ::keepLooking,
+              done = { again ->
+               if (android.os.SystemClock.elapsedRealtime() < deadline && again == hits &&
+                VisibleScreen.snapshot(this@PhoneAccessibilityService) == snapshot &&
+                VisibleScreen.tryClick(this@PhoneAccessibilityService,snapshot,hits.single().bounds))
+                finish("Нажал значок «$label».", clicked = true)
+               else keepLooking()
+              })
+            }
+           },420)
+          })
+         return
         }
        }
       }

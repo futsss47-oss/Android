@@ -31,6 +31,9 @@ class MainActivity : Activity() {
  private var requestId = 0
  private val actions by lazy { PhoneActions(this) }
  private val memory by lazy { AssistantMemory(this) }
+ private val vpn by lazy { VpnController(this) }
+ private var deviceRequestId = 0
+ private var deviceBusy = false
 
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
@@ -179,7 +182,7 @@ class MainActivity : Activity() {
    startService(Intent(this, DialogueService::class.java).setAction(DialogueService.STOP))
    return
   }
-  if (listening || aiBusy) return
+  if (listening || aiBusy || deviceBusy) return
   val permissions = mutableListOf<String>()
   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
    permissions.add(Manifest.permission.RECORD_AUDIO)
@@ -223,9 +226,10 @@ class MainActivity : Activity() {
  }
 
  private fun askDeepSeek() {
-  if (aiBusy) return
+  if (aiBusy || deviceBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
+  if (runDeviceCommand(text)) return
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
    val named = ScreenCommand.namedMap(text)
@@ -266,7 +270,7 @@ class MainActivity : Activity() {
 
  private fun recognizeSpeech(requestCode: Int) {
   if (DialogueService.instance != null) { result.text = "Сначала заверши голосовой диалог."; return }
-  if (listening || aiBusy) return
+  if (listening || aiBusy || deviceBusy) return
   try {
    val speech = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -293,6 +297,50 @@ class MainActivity : Activity() {
   }
  }
 
+ private fun runDeviceCommand(raw: String): Boolean {
+  val vpnRequest = VpnCommands.parse(raw) ?: vpn.followUp(raw)
+  val closeRequest = if (vpnRequest == null) AppCloseCommand.parse(raw) else null
+  val readRequest = vpnRequest == null && closeRequest == null && ScreenReadRequest.matches(raw)
+  if (vpnRequest == null) vpn.cancel()
+  if (vpnRequest == null && closeRequest == null && !readRequest) return false
+  if (DialogueService.instance != null) {
+   result.text = "Произнеси эту команду в активном голосовом диалоге или сначала останови его."
+   return true
+  }
+  val generation = ++deviceRequestId
+  deviceBusy = true
+  val current = { !isFinishing && !isDestroyed && generation == deviceRequestId }
+  fun complete(message: String) {
+   if (!current()) return
+   deviceRequestId++
+   deviceBusy = false
+   result.text = message
+  }
+  try {
+   when {
+    vpnRequest != null -> {
+     result.text = "Проверяю VPN…"
+     vpn.run(vpnRequest, current, ::complete)
+    }
+    closeRequest != null -> AppClose.execute(this, closeRequest, isCurrent = current, callback = ::complete)
+    else -> {
+     val service = PhoneAccessibilityService.instance
+     if (service == null) complete("Включи доступ к управлению экраном.")
+     else if (service.foregroundPackage() == packageName) {
+      complete("Открой нужное приложение и скажи «Прочитай экран» в голосовом диалоге.")
+     } else ScreenOcr.read(service, current, ::complete)
+    }
+   }
+  } catch (_: Exception) { complete("Android не разрешил выполнить команду.") }
+  return true
+ }
+
+ override fun onDestroy() {
+  deviceRequestId++
+  vpn.cancel()
+  super.onDestroy()
+ }
+
  private fun runScreenNavigation(raw: String): Boolean {
   val taxi = ScreenCommand.taxiAddress(raw)
   if (taxi != null) {
@@ -306,7 +354,9 @@ class MainActivity : Activity() {
  }
 
  private fun runCommand(raw: String) {
+  if (deviceBusy || aiBusy) return
   try {
+   if (runDeviceCommand(raw)) return
    if (runScreenNavigation(raw)) return
    if (!actions.openNamedTarget(raw)) actions.execute(raw)
    result.text = "Команда: $raw"
