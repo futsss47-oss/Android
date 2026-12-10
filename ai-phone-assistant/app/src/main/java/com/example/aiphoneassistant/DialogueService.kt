@@ -298,13 +298,18 @@ class DialogueService : Service() {
 
  private fun handleRecognition(hypothesis: String?) = refineRecognition(hypothesis, null, sessionGeneration, recognitionGeneration)
 
- private fun controlWord(text: String): Boolean = DialogueStandby.isWakeWord(text) || spokenKey(text) in
-  setOf("закончи диалог", "закончи разговор", "закончить диалог", "заверши диалог", "заверши разговор", "останови диалог", "стоп")
+ private fun controlWord(text: String): Boolean =
+  DialogueStandby.isWakeWord(text) || DialogueControls.isStop(text)
 
  private fun refineRecognition(hypothesis: String?, pcm: ShortArray?, session: Int, captureGeneration: Int) {
-  if (!active || busy || refinementInFlight) return
+  if (!active || busy) return
   val vosk = recognizedTexts(hypothesis)
   val first = vosk.firstOrNull()
+  if (refinementInFlight) {
+   // Vosk keeps listening for a local stop during native GigaAM inference, never for a second command.
+   if (first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
+   return
+  }
   val engine = giga
   if (pcm == null || engine?.ready != true || first == null ||
    standby.phase == DialogueStandby.Phase.STANDBY || controlWord(first)) {
@@ -312,7 +317,6 @@ class DialogueService : Service() {
    return
   }
   refinementInFlight = true
-  pauseCapture()
   suspendStandby()
   update("GigaAM v4 распознаёт команду…")
   fun done(text: String?) {
@@ -364,8 +368,7 @@ class DialogueService : Service() {
   lastGiga = gigaText.orEmpty().take(500)
   lastRecognized = text.take(500)
   if (triedGiga) recognitionModelStatus = if (gigaText == null) "Vosk: GigaAM не ответила" else "GigaAM v4"
-  if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
-    "заверши диалог", "заверши разговор", "останови диалог", "стоп")) {
+  if (DialogueControls.isStop(text)) {
    finish("Диалог завершён")
    return
   }

@@ -79,6 +79,12 @@ object DeepSeekClient {
     "DeepSeek не вернул действие VPN. Ничего не переключаю."
    })
   }
+  val namedShop = PlannedShopIdentity.explicitPackage(command)
+  if (action in setOf("open_app", "sequence", "click", "fill") && namedShop != null) {
+   require(app?.component?.packageName == namedShop) {
+    "DeepSeek выбрал другое приложение. Ничего не открываю."
+   }
+  }
   val explicitlyNamed = ScreenCommand.namedMap(command)
   if (action in setOf("open_app", "route", "sequence") && app != null && explicitlyNamed != null) {
    require(app.component.packageName == explicitlyNamed) { "DeepSeek выбрал другое приложение карт." }
@@ -90,6 +96,18 @@ object DeepSeekClient {
   require(action !in setOf("open_app","click","fill","route") || app != null)
   require(action !in setOf("click","fill","telegram_draft") || target.isNotBlank())
   require(action !in setOf("fill","route","telegram_draft") || value.isNotBlank())
+  if (action == "fill") require(ScreenCommand.isDraftField(target) && ScreenCommand.sequenceContainsDraft(command, value)) {
+   "Не смог подтвердить поле или текст, который нужно ввести. Ничего не ввожу."
+  }
+  if (action == "click") {
+   val namedControl = runCatching { ScreenCommand.parse(command, allowCurrent = true) }.getOrNull()
+   if (namedControl?.app == "") {
+    val visible = catalog.current?.let(catalog.apps::getOrNull)
+    require(visible?.component?.packageName != null && visible.component.packageName == app?.component?.packageName) {
+     "Не вижу нужное приложение на экране. Назови его или открой вручную."
+    }
+   }
+  }
   require(action != "reply" || reply.isNotBlank())
   val steps = if (action == "sequence") {
    requireNotNull(app)
@@ -167,6 +185,33 @@ object DeepSeekClient {
  }
 }
 
+
+/** Verify only an explicitly named shop, not a name being typed inside another app. */
+internal object PlannedShopIdentity {
+ private val aliases = mapOf(
+  "ozon" to "ru.ozon.app.android", "озон" to "ru.ozon.app.android",
+  "озоне" to "ru.ozon.app.android", "озона" to "ru.ozon.app.android",
+  "wildberries" to "com.wildberries.ru", "вайлдберриз" to "com.wildberries.ru",
+  "вайлдберрис" to "com.wildberries.ru", "вальдберрис" to "com.wildberries.ru",
+  "вальдберриз" to "com.wildberries.ru", "вб" to "com.wildberries.ru", "wb" to "com.wildberries.ru"
+ )
+ private val nextAction = Regex(
+  """(?:\s*[,;]\s*|\s+(?:и|затем|потом)\s+)(?:(?:и|затем|потом)\s+)?(?:найди|поищи|нажми|введи|выбери|заполни|покажи|перейди|открой)(?=\s|$)""",
+  RegexOption.IGNORE_CASE
+ )
+ private val search = Regex(
+  """^(?:(?:дипсик|помощник)[,:]?\s+)?(?:найди|поищи)\s+.+?\s+(?:в|на)\s+(.+)$""", RegexOption.IGNORE_CASE
+ )
+
+ fun explicitPackage(command: String): String? {
+  val namedButtonApp = runCatching { ScreenCommand.parse(command, allowCurrent = true)?.app }.getOrNull()
+  val namedLaunch = ScreenCommand.launchTarget(command)?.split(nextAction, limit = 2)?.firstOrNull()
+  val namedSearch = search.matchEntire(command.trim().trimEnd('.', '?', '!'))?.groupValues?.getOrNull(1)
+  return sequenceOf(namedButtonApp, namedLaunch, namedSearch).filterNotNull()
+   .map { ScreenCommand.key(it).removePrefix("приложении ").removePrefix("программе ") }
+   .mapNotNull(aliases::get).firstOrNull()
+ }
+}
 
 internal data class VoiceCatalog(val apps: List<PhoneActions.InstalledApp>, val current: Int?)
 internal data class VoiceStep(val action: String, val target: String, val value: String)

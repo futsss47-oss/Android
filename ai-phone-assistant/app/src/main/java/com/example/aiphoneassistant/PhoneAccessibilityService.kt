@@ -446,11 +446,10 @@ class PhoneAccessibilityService : AccessibilityService() {
      (node.collectionItemInfo != null || DropdownCommand.isSelectionItem(node.className?.toString()))) {
      val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).flatMap(String::lines)
       .map(String::trim).filter(String::isNotBlank).distinct()
-     if (labels.isNotEmpty() && labels.all { ScreenCommand.isNavigationLabel(it) && !DropdownCommand.blockingText(it) }) {
-      val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
-      if (!bounds.isEmpty) rows += Row(AccessibilityNodeInfo.obtain(node), bounds, labels)
-      return
-     }
+     // Keep the visual order even for unlabeled or unsafe rows. Never turn second into first.
+     val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+     if (!bounds.isEmpty) rows += Row(AccessibilityNodeInfo.obtain(node), bounds, labels)
+     return
     }
     for (index in 0 until node.childCount) {
      val child = node.getChild(index) ?: continue
@@ -472,6 +471,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   try {
    if (!isCurrent() || DropdownCommand.blockedPackage(pkg) || !rowsIn(root, rows)) return null to null
    val row = first(rows) ?: return null to null
+   if (!DropdownCommand.selectableLabels(row.labels)) return null to null
    val signature = fingerprint(row)
    if (signature != previous) return signature to null
    val freshRoot = rootInActiveWindow ?: return null to null
@@ -479,6 +479,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     if (freshRoot.packageName?.toString() != pkg || freshRoot.windowId != root.windowId ||
      !rowsIn(freshRoot, freshRows)) return null to null
     val fresh = first(freshRows) ?: return null to null
+    if (!DropdownCommand.selectableLabels(fresh.labels)) return null to null
     if (fresh.node != row.node || fingerprint(fresh) != signature || !isCurrent()) return null to null
     return signature to fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
    } finally { freshRoot.recycle() }
@@ -734,51 +735,57 @@ class PhoneAccessibilityService : AccessibilityService() {
 
  /** Traverse only the foreground application's visible node tree. Never export its contents. */
  private fun findAndClick(root: AccessibilityNodeInfo, targetPackage: String, label: String): ClickResult {
-  val matches = mutableListOf<AccessibilityNodeInfo>()
-  var visited = 0
-  var incomplete = false
-  fun collect(node: AccessibilityNodeInfo, depth: Int) {
-   if (matches.size >= 2 || !node.isVisibleToUser) return
-   if (++visited > 500 || depth > 30) { incomplete = true; return }
-   if (node.packageName?.toString() != targetPackage) return
-   val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription).any {
-    it != null && ScreenCommand.key(it.toString()) == label
-   }
-   if (named) {
-    var button: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
-    var levels = 0
-    while (button != null && !button.isClickable && levels++ < 4) {
-     val parent = button.parent
-     button.recycle()
-     button = parent
+  fun scan(tree: AccessibilityNodeInfo, matches: MutableList<AccessibilityNodeInfo>): Boolean {
+   var visited = 0
+   var incomplete = false
+   fun collect(node: AccessibilityNodeInfo, depth: Int) {
+     if (matches.size >= 2 || !node.isVisibleToUser) return
+     if (++visited > 500 || depth > 30) { incomplete = true; return }
+     if (node.packageName?.toString() != targetPackage) return
+     val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription).any {
+      it != null && ScreenCommand.key(it.toString()) == label
+     }
+     if (named) {
+      var button: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
+      var levels = 0
+      while (button != null && !button.isClickable && levels++ < 4) {
+       val parent = button.parent
+       button.recycle()
+       button = parent
+      }
+      if (button != null) {
+       if (button.isClickable && button.isEnabled && button.isVisibleToUser && !button.isEditable &&
+        !button.isPassword && button.packageName?.toString() == targetPackage &&
+        listOfNotNull(button.text, button.contentDescription).all {
+         it.isBlank() || ScreenCommand.isNavigationLabel(it.toString())
+        } && matches.none { it == button }) matches.add(button)
+       else button.recycle()
+      }
+     }
+     for (i in 0 until node.childCount) {
+      if (matches.size >= 2 || incomplete) break
+      val child = node.getChild(i) ?: continue
+      try { collect(child, depth + 1) } finally { child.recycle() }
+     }
     }
-    if (button != null) {
-     if (button.isClickable && button.isEnabled && button.isVisibleToUser && !button.isEditable &&
-      !button.isPassword && button.packageName?.toString() == targetPackage &&
-      listOfNotNull(button.text, button.contentDescription).all {
-       it.isBlank() || ScreenCommand.isNavigationLabel(it.toString())
-      } && matches.none { it == button }) matches.add(button)
-     else button.recycle()
-    }
-   }
-   for (i in 0 until node.childCount) {
-    if (matches.size >= 2 || incomplete) break
-    val child = node.getChild(i) ?: continue
-    try { collect(child, depth + 1) } finally { child.recycle() }
-   }
+   collect(tree, 0)
+   return !incomplete && matches.size <= 1
   }
+  val matches = mutableListOf<AccessibilityNodeInfo>()
+  val freshMatches = mutableListOf<AccessibilityNodeInfo>()
   try {
-   collect(root, 0)
-   if (matches.size > 1 || incomplete) return ClickResult.AMBIGUOUS
+   if (!scan(root, matches)) return ClickResult.AMBIGUOUS
    val button = matches.singleOrNull() ?: return ClickResult.NOT_READY
-   // Refresh the node just before acting so a stale tree cannot click after a screen change.
+   // A recycled list item can retain its node ID but gain a different label. Re-match on the live tree.
    val foreground = rootInActiveWindow
    try {
-    if (foreground == null || foreground.packageName?.toString() != targetPackage || foreground.windowId != root.windowId ||
-     !button.refresh() || !button.isVisibleToUser || !button.isEnabled) return ClickResult.NOT_READY
-    return if (button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ClickResult.CLICKED else ClickResult.NOT_READY
+    if (foreground == null || foreground.packageName?.toString() != targetPackage || foreground.windowId != root.windowId) return ClickResult.NOT_READY
+    if (!scan(foreground, freshMatches)) return ClickResult.AMBIGUOUS
+    val current = freshMatches.singleOrNull() ?: return ClickResult.NOT_READY
+    if (current != button) return ClickResult.NOT_READY
+    return if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ClickResult.CLICKED else ClickResult.NOT_READY
    } finally { foreground?.recycle() }
-  } finally { matches.forEach { it.recycle() } }
+  } finally { matches.forEach { it.recycle() }; freshMatches.forEach { it.recycle() } }
  }
 
  private fun notifyUser(message: String) {

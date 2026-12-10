@@ -131,6 +131,7 @@ export default {
    let obj;
    let reason;
    if (finish === "length") reason = "model_truncated";
+   else if (finish !== "stop") reason = "model_unfinished";
    else if (typeof content !== "string" || !content.trim()) reason = "model_empty";
    else {
     try { obj = JSON.parse(content); }

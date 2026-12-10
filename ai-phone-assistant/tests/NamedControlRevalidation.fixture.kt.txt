@@ -1,0 +1,58 @@
+package com.example.aiphoneassistant
+private class AccessibilityNodeInfo(
+ val text: String? = null, val contentDescription: String? = null,
+ val isClickable: Boolean = false, val art: String? = null,
+ val packageName: String = "test.app", val windowId: Int = 7,
+ val isVisibleToUser: Boolean = true, val isEnabled: Boolean = true,
+ val isEditable: Boolean = false, val isPassword: Boolean = false, val nodeId: String? = null,
+ vararg kids: AccessibilityNodeInfo
+) {
+ val children = kids.toList().onEach { it.parent = this }
+ var parent: AccessibilityNodeInfo? = null
+ override fun equals(other: Any?) = this === other || (other is AccessibilityNodeInfo && nodeId != null && nodeId == other.nodeId)
+ override fun hashCode() = nodeId?.hashCode() ?: System.identityHashCode(this)
+ var clicks = 0
+ val childCount get() = children.size
+ fun getChild(i: Int): AccessibilityNodeInfo? = children.getOrNull(i)
+ fun recycle() {}
+ fun refresh() = true
+ fun performAction(action: Int): Boolean { check(action == ACTION_CLICK); clicks++; return true }
+ companion object { const val ACTION_CLICK = 16; fun obtain(n: AccessibilityNodeInfo) = n }
+}
+private class ActualFinder(var rootInActiveWindow: AccessibilityNodeInfo?) {
+ private enum class ClickResult { CLICKED, AMBIGUOUS, NOT_READY }
+
+ /** Traverse only the foreground application's visible node tree. Never export its contents. */
+ // PRODUCTION_FINDER
+
+ fun run(tree: AccessibilityNodeInfo, cmd: String): String {
+  val command = checkNotNull(ScreenCommand.parse(cmd, allowCurrent = true))
+  return findAndClick(tree, "test.app", ScreenCommand.key(command.label)).name
+ }
+}
+fun main() {
+ fun run(vararg nodes: AccessibilityNodeInfo, command: String = "Нажми поиск"): String {
+  val root = AccessibilityNodeInfo(kids = nodes)
+  return ActualFinder(root).run(root,command)
+ }
+ val blind = AccessibilityNodeInfo(isClickable=true, art="magnifying glass")
+ check(run(blind) == "NOT_READY" && blind.clicks == 0); println("Visual-only magnifier: not found; no click")
+ val described = AccessibilityNodeInfo(contentDescription="Поиск", isClickable=true, art="magnifying glass")
+ check(run(described) == "CLICKED" && described.clicks == 1); println("Magnifier with accessible description: clicked once")
+ val labelled = AccessibilityNodeInfo(isClickable=true, art="magnifying glass", kids=arrayOf(AccessibilityNodeInfo(text="Поиск")))
+ check(run(labelled) == "CLICKED" && labelled.clicks == 1); println("Magnifier with text child: clicked once")
+ val adjacentLabel = AccessibilityNodeInfo(text="Поиск")
+ check(run(blind,adjacentLabel) == "NOT_READY" && blind.clicks == 0); println("Standalone adjacent label: no guessing")
+ val second = AccessibilityNodeInfo(contentDescription="Поиск", isClickable=true)
+ check(run(described,second) == "AMBIGUOUS" && second.clicks == 0 && described.clicks == 1); println("Duplicate descriptions: no click")
+ val wordOnArt = AccessibilityNodeInfo(isClickable=true, art="Поиск")
+ check(run(wordOnArt) == "NOT_READY" && wordOnArt.clicks == 0); println("Text appears only in pixels: not clicked by action path")
+ val old = AccessibilityNodeInfo(text="Поиск", isClickable=true, nodeId="recycled")
+ val recycled = AccessibilityNodeInfo(text="Другой раздел", isClickable=true, nodeId="recycled")
+ val originalRoot = AccessibilityNodeInfo(kids=arrayOf(old))
+ val freshRoot = AccessibilityNodeInfo(kids=arrayOf(recycled))
+ check(ActualFinder(freshRoot).run(originalRoot,"Нажми поиск") == "NOT_READY")
+ check(old.clicks == 0 && recycled.clicks == 0)
+ check(ActualFinder(AccessibilityNodeInfo(windowId=8,kids=arrayOf(old))).run(originalRoot,"Нажми поиск") == "NOT_READY")
+ println("Changed label with stable node identity and changed window: no clicks")
+}

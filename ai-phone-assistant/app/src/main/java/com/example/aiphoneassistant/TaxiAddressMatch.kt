@@ -10,6 +10,8 @@ internal object TaxiAddressMatch {
  private val type = Regex("""(?:^|\s)(?:ул(?:ица|ицу|ице)?|пр-?т|проспект(?:а|у|е)?|пер(?:еулок)?|шоссе|бульвар|площадь)(?=\s|$)""")
  private val ending = Regex("""(?<=\S)(?:скую|ской|ская)$""")
  private val address = Regex("""^(.+?)[\s,]+(?:(?:д|дом)\.?\s+)?([0-9]+[а-яa-z]?(?:/[0-9]+[а-яa-z]?)?)(?=\s|,|$)(.*)$""")
+ private val spacedHouseSuffix = Regex("""(?<=\d)[, ]+([а-яa-z])(?=\s*(?:,|$))""")
+ private val letterOnly = Regex("""^[а-яa-z]$""")
  private val entrance = Regex("""(?:^|[,\s])(?:(?:подъезд)\s+([0-9]+)|([0-9]+)(?:-й|-ый)?\s+подъезд)(?=\s|,|$)""")
  private val distance = Regex("""^\d+(?:[.,]\d+)?\s*(?:км|м)$""")
  private val placeQualifier = Regex("""^(?:республика|область|край|округ|район)(?:\s|$)""")
@@ -33,12 +35,12 @@ internal object TaxiAddressMatch {
  }
  private fun city(raw: String): String? {
   val name = clean(raw).replaceFirst(Regex("""^(?:г\.?|город|в)\s+"""), "")
-  if (!cityName.matches(name) || isRegion(name)) return null
+  if (name.length < 2 || !cityName.matches(name) || isRegion(name)) return null
   return if (name == "уфе") "уфа" else name
  }
 
  private fun parse(raw: String): Address? {
-  val rawFirst = clean(raw).replaceFirst(direction, "")
+  val rawFirst = clean(raw).replaceFirst(direction, "").replace(spacedHouseSuffix) { it.groupValues[1] }
   val commaBeforeNumbers = rawFirst.substringBefore(',').takeIf { it != rawFirst && it.none(Char::isDigit) }
   val rest = rawFirst.substringAfter(',', "").trim()
   // Accept an explicit city prefix (e.g. «Уфа, Вологодская 11»), not «Вологодская, 11».
@@ -62,9 +64,9 @@ internal object TaxiAddressMatch {
  }
 
  /** Labels from separate nodes of one clickable row can repeat or contain a city on a second line. */
- private fun rowAddress(labels: List<String>, targetCity: String?): Address? {
+ private fun rowAddress(labels: List<String>): Address? {
   val lines = labels.flatMap(String::lines).map(::clean).filter(String::isNotBlank).distinct()
-  if (lines.any { housePart.containsMatchIn(it.replace(',', ' ')) }) return null
+  if (lines.any { letterOnly.matches(it) || housePart.containsMatchIn(it.replace(',', ' ')) }) return null
   val parsed = lines.filterNot { bareEntrance.matches(it) || distance.matches(it) }.mapNotNull(::parse).distinct()
   val identities = parsed.map { it.street to it.house }.distinct()
   if (identities.size != 1) return null
@@ -74,7 +76,7 @@ internal object TaxiAddressMatch {
   val cities = parsed.mapNotNull(Address::city) + lines.filter { it.none(Char::isDigit) }
    .mapNotNull { line ->
     if (line.contains(',') && isRegion(clean(line.substringAfter(',')))) city(line.substringBefore(','))
-    else city(line)?.takeIf { it == targetCity }
+    else city(line)
    }
   val known = cities.distinct()
   if (known.size > 1 || entrances.size > 1 || types.size > 1) return null
@@ -113,7 +115,7 @@ internal object TaxiAddressMatch {
 
  private fun compatibleRows(target: Address, rows: List<List<String>>): List<Pair<Int, Address>> =
   rows.mapIndexedNotNull { index, labels ->
-   val candidate = rowAddress(labels, target.city) ?: return@mapIndexedNotNull null
+   val candidate = rowAddress(labels) ?: return@mapIndexedNotNull null
    if (candidate.street != target.street || candidate.house != target.house ||
     candidate.entrance != target.entrance ||
     (target.streetType != null && target.streetType != candidate.streetType) ||

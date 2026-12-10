@@ -115,4 +115,9 @@ assert.match(sent.messages[0].content,/fill may be the final step only/);
 assert.equal((await (await call({...draftInput,draft_sequences:false})).json()).action,'reply');
 model.steps.push({action:'click',target:'Оплатить'});
 assert.equal((await (await call(draftInput)).json()).action,'reply');
+const filteredAction = JSON.stringify({action:'open_app',app_id:1});
+for (const finish of ['content_filter','tool_calls','insufficient_system_resource','unknown']) {
+  upstreamResponses.push(responseWith(filteredAction, finish), responseWith(filteredAction, finish));
+  assert.equal((await (await call(plan('Открой Озон'))).json()).action,'reply',finish);
+}
 console.log('Worker v2: mock/protocol checks passed (not live DeepSeek).');

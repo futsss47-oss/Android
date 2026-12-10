@@ -32,5 +32,8 @@ internal object DropdownCommand {
  fun isSelectionItem(className: String?): Boolean =
   className.orEmpty().substringAfterLast('.').lowercase(java.util.Locale.ROOT) in optionClasses
 
+ fun selectableLabels(labels: List<String>): Boolean = labels.isNotEmpty() &&
+  labels.all { ScreenCommand.isNavigationLabel(it) && !blockingText(it) }
+
  fun blockingText(label: String): Boolean = forbidden.containsMatchIn(ScreenCommand.key(label))
 }
