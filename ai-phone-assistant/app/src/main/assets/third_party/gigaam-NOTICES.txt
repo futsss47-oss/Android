@@ -1,0 +1,4 @@
+Optional speech recognition model: GigaAM-v4 CTC E2E by Sber (salute-developers/GigaAM), MIT license.
+The optional model is a quantized export by ai-babai: https://huggingface.co/ai-babai/gigaam-v4-onnx
+Android inference: sherpa-onnx 2.0.3 (Apache 2.0), https://github.com/k2-fsa/sherpa-onnx
+Includes ONNX Runtime (MIT), https://github.com/microsoft/onnxruntime

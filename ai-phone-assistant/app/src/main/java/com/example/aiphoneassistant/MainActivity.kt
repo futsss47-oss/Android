@@ -95,11 +95,15 @@ class MainActivity : Activity() {
   addButton("Выполнить без ИИ") { runCommand(command.text.toString()) }
   addButton("Диктовать текст") { recognizeSpeech(speechRequest) }
   addButton("Сравнить распознавание") {
-   comparedVosk = DialogueService.lastRecognized
-   if (comparedVosk.isBlank()) result.text = "Сначала произнеси фразу в голосовом диалоге и останови его кнопкой."
-   else recognizeSpeech(compareSpeechRequest)
+   comparedVosk = DialogueService.lastVosk
+   if (DialogueService.instance != null) result.text = "Останови диалог, чтобы посмотреть сравнение."
+   else if (comparedVosk.isBlank()) result.text = "Сначала произнеси фразу в голосовом диалоге и останови его кнопкой."
+   else if (DialogueService.lastGiga.isNotBlank()) {
+    result.text = "Одна запись:\nVosk: $comparedVosk\nGigaAM: ${DialogueService.lastGiga}"
+   } else recognizeSpeech(compareSpeechRequest)
   }
   heading("Настройки", 18f, 16)
+  addButton("Распознавание речи") { startActivity(Intent(this, RecognitionSettingsActivity::class.java)) }
   addButton("Русский голос") { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
   addButton("Память помощника") { startActivity(Intent(this, MemoryActivity::class.java)) }
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
@@ -134,7 +138,9 @@ class MainActivity : Activity() {
  private fun refreshDialogue() {
   val service = DialogueService.instance
   dialogue.text = if (service != null) "Остановить диалог" else "Начать диалог"
-  sessionLabel.text = if (service != null) "Микрофон активен" else "Микрофон выключен"
+  val mode = DialogueService.recognitionModelStatus
+  sessionLabel.text = if (service == null) "Микрофон выключен"
+   else if (mode.isBlank()) "Микрофон активен" else "Микрофон активен · $mode"
   val status = DialogueService.lastStatus
   if (status.isNotEmpty()) {
    val heard = DialogueService.lastRecognized

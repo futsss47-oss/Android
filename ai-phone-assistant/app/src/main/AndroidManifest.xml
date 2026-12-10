@@ -25,6 +25,7 @@
   </activity>
   <activity android:name=".ConnectionSettingsActivity" android:exported="false"/>
   <activity android:name=".MemoryActivity" android:exported="false"/>
+  <activity android:name=".RecognitionSettingsActivity" android:exported="false"/>
   <activity android:name=".VoiceSettingsActivity" android:exported="false"/>
   <receiver android:name=".VoiceCommandWidget" android:exported="false" android:label="Голосовая команда DeepSeek">
    <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>

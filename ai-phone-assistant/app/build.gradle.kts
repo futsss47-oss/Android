@@ -15,8 +15,9 @@ android {
   applicationId = "com.example.aiphoneassistant"
   minSdk = 26
   targetSdk = 35
-  versionCode = 23
-  versionName = "0.9.11"
+  versionCode = 24
+  versionName = "0.9.12"
+  testInstrumentationRunner = "com.example.aiphoneassistant.GigaAmInstrument"
  }
  if (releaseKeystore != null) {
   val releaseSigning = signingConfigs.create("release") {
@@ -34,7 +35,40 @@ android {
  kotlinOptions { jvmTarget = "17" }
 }
 
+val sherpaAar = layout.buildDirectory.file("pinned-dependencies/sherpa-onnx-2.0.3.aar")
+val prepareSherpa by tasks.registering {
+ val expectedDigest = "7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4"
+ val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+ val localArchive = providers.gradleProperty("sherpaAar").orNull?.let { file(it) }
+ inputs.property("checksum", expectedDigest)
+ if (localArchive != null) inputs.file(localArchive)
+ outputs.file(sherpaAar)
+ doLast {
+  val target = sherpaAar.get().asFile
+  target.parentFile.mkdirs()
+  val temporary = temporaryDir.resolve("sherpa.aar")
+  if (localArchive != null) localArchive.copyTo(temporary, overwrite = true)
+  else URI(url).toURL().openConnection().apply {
+   connectTimeout = 15000
+   readTimeout = 60000
+  }.getInputStream().use { source -> temporary.outputStream().use { source.copyTo(it) } }
+  val digest = MessageDigest.getInstance("SHA-256")
+  temporary.inputStream().use { input ->
+   val buffer = ByteArray(65536)
+   while (true) {
+    val n = input.read(buffer)
+    if (n < 0) break
+    digest.update(buffer, 0, n)
+   }
+  }
+  check(digest.digest().joinToString("") { "%02x".format(it) } == expectedDigest) { "Sherpa Android AAR checksum mismatch" }
+  temporary.copyTo(target, overwrite = true)
+ }
+}
+tasks.named("preBuild").configure { dependsOn(prepareSherpa) }
+
 dependencies {
+ implementation(files(sherpaAar).builtBy(prepareSherpa))
  implementation("com.alphacephei:vosk-android:0.3.47")
  implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
  implementation("net.java.dev.jna:jna:5.13.0@aar")

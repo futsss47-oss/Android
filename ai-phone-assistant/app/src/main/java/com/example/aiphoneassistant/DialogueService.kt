@@ -29,6 +29,12 @@ class DialogueService : Service() {
   internal var observer: (() -> Unit)? = null
   internal var lastRecognized = ""
    private set
+  internal var lastVosk = ""
+   private set
+  internal var lastGiga = ""
+   private set
+  internal var recognitionModelStatus = ""
+   private set
   internal var lastStatus = ""
    private set
  }
@@ -39,6 +45,11 @@ class DialogueService : Service() {
  private var model: Model? = null
  private var recognizer: Recognizer? = null
  private var speech: SpeechService? = null
+ private var enhancedCapture: VoskPcmCapture? = null
+ private var giga: GigaAmSpeech? = null
+ private var refinementInFlight = false
+ @Volatile private var captureCommandPcm = false
+ private fun pauseCapture() { speech?.setPause(true); enhancedCapture?.setPause(true) }
  private var tts: TextToSpeech? = null
  private var ttsReady = false
  private var voiceError = ""
@@ -55,6 +66,7 @@ class DialogueService : Service() {
  private var statusBeforeStandby = ""
  private val standbyTimer = Runnable {
   if (active && !busy && standby.expire(SystemClock.uptimeMillis())) {
+   captureCommandPcm = false
    statusBeforeStandby = lastStatus.removeSuffix("\nСлушаю").takeUnless { it == "Слушаю" }.orEmpty()
    update(listeningStatus(statusBeforeStandby, standbyStatus))
   }
@@ -69,11 +81,13 @@ class DialogueService : Service() {
  }
 
  private fun armStandby() {
+  captureCommandPcm = true
   standby.listen(SystemClock.uptimeMillis())
   scheduleStandby()
  }
 
  private fun suspendStandby() {
+  captureCommandPcm = false
   standby.inactive()
   scheduleStandby()
  }
@@ -122,6 +136,9 @@ class DialogueService : Service() {
   } else if (intent?.action == START && !active) {
    val session = ++sessionGeneration
    lastRecognized = ""
+   lastVosk = ""
+   lastGiga = ""
+   recognitionModelStatus = ""
    history.clear()
    try {
     val manager = requireNotNull(getSystemService(NotificationManager::class.java))
@@ -162,7 +179,23 @@ class DialogueService : Service() {
    val engine = Recognizer(loaded, 16000f)
    recognizer = engine
    engine.setMaxAlternatives(3)
-   speech = SpeechService(engine, 16000f)
+   val files = if (GigaAmModels.supported() && GigaAmModels.enabled(this)) GigaAmModels.files(this) else null
+   if (files == null) {
+    speech = SpeechService(engine, 16000f)
+    recognitionModelStatus = "Vosk"
+   } else {
+    val session = sessionGeneration
+    val refine = GigaAmSpeech(files)
+    enhancedCapture = VoskPcmCapture(engine) { captureCommandPcm }
+    giga = refine
+    recognitionModelStatus = "Vosk, пока загружается GigaAM v4"
+    refine.prepare { ready ->
+     if (active && sessionGeneration == session && giga === refine) {
+      recognitionModelStatus = if (ready) "GigaAM v4" else "Vosk: не удалось запустить GigaAM"
+      observer?.invoke()
+     }
+    }
+   }
    restartRecognition()
    armStandby()
    update("Слушаю")
@@ -176,10 +209,13 @@ class DialogueService : Service() {
  // SpeechService posts results to the main looper. Give each capture mode a new listener
  // so that a result queued by the previous mode cannot become a command after playback.
  private fun restartRecognition(wakeForUtterance: String? = null) {
-  val capture = speech ?: return
+  val capture = speech
+  val enhanced = enhancedCapture
+  if (capture == null && enhanced == null) return
   val session = sessionGeneration
   val captureGeneration = ++recognitionGeneration
-  capture.cancel()
+  capture?.cancel()
+  enhanced?.cancel()
   recognizer?.reset()
   val listener = object : RecognitionListener {
    fun current(): Boolean = active && session == sessionGeneration && captureGeneration == recognitionGeneration
@@ -207,7 +243,17 @@ class DialogueService : Service() {
     if (current()) finish("Распознавание остановлено")
    }
   }
-  check(capture.startListening(listener)) { "Не удалось запустить захват звука" }
+  if (enhanced == null) {
+   check(capture?.startListening(listener) == true) { "Не удалось запустить захват звука" }
+  } else enhanced.start(
+   onResult = { hypothesis, pcm ->
+    if (wakeForUtterance != null) listener.onResult(hypothesis)
+    else if (active && session == sessionGeneration && captureGeneration == recognitionGeneration)
+     refineRecognition(hypothesis, pcm, session, captureGeneration)
+   },
+   onPartial = listener::onPartialResult,
+   onFailure = listener::onError
+  )
  }
 
  private fun initializeTts() {
@@ -250,13 +296,55 @@ class DialogueService : Service() {
    }).map(String::trim).filter(String::isNotEmpty).distinct().take(3)
  }.getOrDefault(emptyList())
 
- private fun handleRecognition(hypothesis: String?) {
+ private fun handleRecognition(hypothesis: String?) = refineRecognition(hypothesis, null, sessionGeneration, recognitionGeneration)
+
+ private fun controlWord(text: String): Boolean = DialogueStandby.isWakeWord(text) || spokenKey(text) in
+  setOf("закончи диалог", "закончи разговор", "закончить диалог", "заверши диалог", "заверши разговор", "останови диалог", "стоп")
+
+ private fun refineRecognition(hypothesis: String?, pcm: ShortArray?, session: Int, captureGeneration: Int) {
+  if (!active || busy || refinementInFlight) return
+  val vosk = recognizedTexts(hypothesis)
+  val first = vosk.firstOrNull()
+  val engine = giga
+  if (pcm == null || engine?.ready != true || first == null ||
+   standby.phase == DialogueStandby.Phase.STANDBY || controlWord(first)) {
+   handleRecognized(vosk, null, false)
+   return
+  }
+  refinementInFlight = true
+  pauseCapture()
+  suspendStandby()
+  update("GigaAM v4 распознаёт команду…")
+  fun done(text: String?) {
+   if (!active || !refinementInFlight || session != sessionGeneration || captureGeneration != recognitionGeneration) return
+   refinementInFlight = false
+   armStandby()
+   handleRecognized(vosk, text, true)
+  }
+  val timeout = Runnable {
+   if (active && refinementInFlight && session == sessionGeneration && captureGeneration == recognitionGeneration) {
+    // Don't queue a second utterance behind a slow native decode.
+    engine.close()
+    if (giga === engine) giga = null
+    done(null)
+   }
+  }
+  main.postDelayed(timeout, 4_000)
+  engine.decode(pcm) { text ->
+   main.removeCallbacks(timeout)
+   done(text)
+  }
+ }
+
+ private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean) {
   if (!active || busy) return
-  val recognized = recognizedTexts(hypothesis)
-  val text = recognized.firstOrNull()
+  val first = vosk.firstOrNull()
+  val text = gigaText ?: first
+  val recognized = (listOfNotNull(text) + vosk).distinct().take(3)
   if (standby.phase == DialogueStandby.Phase.STANDBY) {
    // Standby speech never becomes lastRecognized, history, a TTS reply, or a request.
    if (text != null && standby.wake(text, SystemClock.uptimeMillis())) {
+    captureCommandPcm = true
     scheduleStandby()
     update(listeningStatus(statusBeforeStandby, "Слушаю"))
     statusBeforeStandby = ""
@@ -269,10 +357,13 @@ class DialogueService : Service() {
    return
   }
   if (DialogueStandby.isWakeWord(text)) {
-   armStandby()
+   if (triedGiga) resumeListening() else armStandby()
    return
   }
+  lastVosk = first.orEmpty().take(500)
+  lastGiga = gigaText.orEmpty().take(500)
   lastRecognized = text.take(500)
+  if (triedGiga) recognitionModelStatus = if (gigaText == null) "Vosk: GigaAM не ответила" else "GigaAM v4"
   if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
     "заверши диалог", "заверши разговор", "останови диалог", "стоп")) {
    finish("Диалог завершён")
@@ -282,7 +373,7 @@ class DialogueService : Service() {
   pendingPlan = null
   busy = true
   suspendStandby()
-  speech?.setPause(true)
+  pauseCapture()
   val actions = PhoneActions(this)
   val vpnRequest = vpn.followUp(text)
   if (vpnRequest != null) {
@@ -529,7 +620,7 @@ class DialogueService : Service() {
   val text = pendingText
   busy = true
   suspendStandby()
-  speech?.setPause(true)
+  pauseCapture()
   val deadline = Runnable {
    if (active && generation == actionGeneration) {
     actionGeneration++
@@ -566,7 +657,7 @@ class DialogueService : Service() {
  private fun speak(message: String) {
   busy = true
   suspendStandby()
-  speech?.setPause(true)
+  pauseCapture()
   update(message)
   val engine = tts
   if (ttsReady && engine != null) {
@@ -616,7 +707,7 @@ class DialogueService : Service() {
    return
   }
   busy = false
-  if (speech != null) armStandby()
+  if (speech != null || enhancedCapture != null) armStandby()
   if (!lastStatus.endsWith("\nСлушаю")) update("$lastStatus\nСлушаю")
  }
 
@@ -655,6 +746,7 @@ class DialogueService : Service() {
   mapChoice = null
   actionGeneration++
   recognitionGeneration++
+  refinementInFlight = false
   sessionGeneration++
   cancelRequest()
   if (instance === this) instance = null
@@ -662,6 +754,10 @@ class DialogueService : Service() {
   voiceSettings.unregisterOnSharedPreferenceChangeListener(voiceSettingsListener)
   main.removeCallbacksAndMessages(null)
   speech?.let { it.cancel(); it.shutdown() }
+  enhancedCapture?.shutdown()
+  enhancedCapture = null
+  giga?.close()
+  giga = null
   recognizer?.close()
   model?.close()
   tts?.stop()
