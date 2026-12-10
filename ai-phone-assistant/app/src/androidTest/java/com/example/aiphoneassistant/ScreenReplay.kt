@@ -21,8 +21,8 @@ internal object ScreenReplay {
   fun report(mode: String) {
    test.sendStatus(0, android.os.Bundle().apply { putString("stream", "UI_CASE_OK: $mode\n") })
   }
-  fun waitFor(predicate: () -> Boolean): Boolean {
-   repeat(100) { if (predicate()) return true; SystemClock.sleep(120) }
+  fun waitFor(attempts: Int = 100, predicate: () -> Boolean): Boolean {
+   repeat(attempts) { if (predicate()) return true; SystemClock.sleep(120) }
    return false
   }
   fun launch(mode: String) {
@@ -38,10 +38,12 @@ internal object ScreenReplay {
   // Starting instrumentation may force-stop the target and its already enabled service.
   // Bring the target back to foreground, then change the test-only setting to trigger a fresh bind.
   onShell("am start -W -n $target/com.example.aiphoneassistant.MainActivity")
+  onShell("settings put secure accessibility_enabled 0")
   onShell("settings delete secure enabled_accessibility_services")
+  SystemClock.sleep(900)
   onShell("settings put secure enabled_accessibility_services $target/.PhoneAccessibilityService")
   onShell("settings put secure accessibility_enabled 1")
-  check(waitFor { PhoneAccessibilityService.instance != null }) {
+  check(waitFor(250) { PhoneAccessibilityService.instance != null }) {
    val detail = onShell("dumpsys accessibility").lineSequence()
     .filter { it.contains("Bound services", true) || it.contains("Enabled services", true) || it.contains("Binding services", true) }
     .take(6).joinToString(" ")
