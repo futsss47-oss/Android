@@ -15,8 +15,8 @@ android {
   applicationId = "com.example.aiphoneassistant"
   minSdk = 26
   targetSdk = 35
-  versionCode = 22
-  versionName = "0.9.10"
+  versionCode = 23
+  versionName = "0.9.11"
  }
  if (releaseKeystore != null) {
   val releaseSigning = signingConfigs.create("release") {

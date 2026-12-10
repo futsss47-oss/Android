@@ -284,7 +284,7 @@ class DialogueService : Service() {
   suspendStandby()
   speech?.setPause(true)
   val actions = PhoneActions(this)
-  val vpnRequest = VpnCommands.parse(text) ?: vpn.followUp(text)
+  val vpnRequest = vpn.followUp(text)
   if (vpnRequest != null) {
    appChoice = null
    mapChoice = null
@@ -493,6 +493,16 @@ class DialogueService : Service() {
  private fun propose(text: String, plan: VoicePlan) {
   pendingText = text
   when (plan.action) {
+   "vpn_enable", "vpn_disable", "vpn_legacy" -> {
+    val command = VpnCommands.parse(text)
+    if (command == null) { speak("Не удалось подтвердить команду VPN."); return }
+    val source = when (plan.action) {
+     "vpn_legacy" -> "Сервер не поддерживает VPN-команды. Выполняю явную команду на телефоне."
+     else -> "DeepSeek: " + (if (command.enable) "включить VPN" else "выключить VPN") +
+      (plan.app?.label?.let { " через $it" } ?: "") + "."
+    }
+    runDeviceCommand(source) { current, done -> vpn.run(command, current) { done("$source\n$it") } }
+   }
    "reply" -> respond(text, plan.reply)
    "telegram_draft" -> {
     pending = plan.draft()

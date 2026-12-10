@@ -108,6 +108,11 @@ internal data class ScreenCommand(val app: String, val label: String) {
   fun namesTripCom(input: String): Boolean =
    Regex("""(?:^| )(?:trip com|трип ком|трипком)(?: |$)""").containsMatchIn(key(input))
 
+  fun sequenceContainsDraft(command: String, draft: String): Boolean {
+   val value = key(draft)
+   return value.isNotBlank() && (" " + key(command) + " ").contains(" $value ")
+  }
+
   fun isDraftField(value: String): Boolean {
    val field = key(value)
    return field.length in 1..120 && !Regex("парол|password|passcode|security code|verification|одноразов|код|pin|cvv|cvc|номер карт|card number|платеж|payment|сумм")

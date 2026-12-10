@@ -229,7 +229,7 @@ class MainActivity : Activity() {
   if (aiBusy || deviceBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
-  if (runDeviceCommand(text)) return
+  if (runDeviceCommand(text, allowLocalVpn = false)) return
   when (val special = actions.specialAppLaunch(text)) {
    PhoneActions.SpecialAppLaunch.Unhandled -> Unit
    is PhoneActions.SpecialAppLaunch.Open -> {
@@ -273,7 +273,13 @@ class MainActivity : Activity() {
     aiBusy = false
     try {
      val plan = proposal.getOrThrow()
-     if (plan.action == "telegram_draft") {
+     if (plan.action in setOf("vpn_enable", "vpn_disable", "vpn_legacy")) {
+      val source = when (plan.action) {
+       "vpn_legacy" -> "Сервер не поддерживает команды VPN. Выполняю на телефоне."
+       else -> "DeepSeek распознал команду VPN."
+      }
+      check(runDeviceCommand(text, vpnSource = source))
+     } else if (plan.action == "telegram_draft") {
       showDraft(plan.draft()) { result.text = "Черновик передан в Telegram. Сообщение не отправлено." }
      } else {
       actions.executeVoice(plan) { reply -> if (!isDestroyed) result.text = "Ты: $text\nDeepSeek: $reply" }
@@ -312,8 +318,8 @@ class MainActivity : Activity() {
   }
  }
 
- private fun runDeviceCommand(raw: String): Boolean {
-  val vpnRequest = VpnCommands.parse(raw) ?: vpn.followUp(raw)
+ private fun runDeviceCommand(raw: String, allowLocalVpn: Boolean = true, vpnSource: String? = null): Boolean {
+  val vpnRequest = (if (allowLocalVpn) VpnCommands.parse(raw) else null) ?: vpn.followUp(raw)
   val settingsRequest = if (vpnRequest == null) SystemSettingsCommand.parse(raw) else null
   val closeRequest = if (vpnRequest == null && settingsRequest == null) AppCloseCommand.parse(raw) else null
   val readRequest = vpnRequest == null && settingsRequest == null && closeRequest == null && ScreenReadRequest.matches(raw)
@@ -337,8 +343,8 @@ class MainActivity : Activity() {
   try {
    when {
     vpnRequest != null -> {
-     result.text = "Проверяю VPN…"
-     vpn.run(vpnRequest, current, ::complete)
+     result.text = vpnSource ?: "Проверяю VPN…"
+     vpn.run(vpnRequest, current) { complete(if (vpnSource == null) it else "$vpnSource\n$it") }
     }
     settingsRequest != null -> SystemSettingsAccess.open(this, settingsRequest, current, ::complete)
     closeRequest != null -> AppClose.execute(this, closeRequest, isCurrent = current, callback = ::complete)

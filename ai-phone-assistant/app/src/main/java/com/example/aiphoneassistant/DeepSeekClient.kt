@@ -44,19 +44,41 @@ object DeepSeekClient {
   require(command.length in 1..500) { "Команда должна содержать не больше 500 символов." }
   val apps = JSONArray()
   catalog.apps.forEachIndexed { i, app ->
-   apps.put(JSONObject().put("id", i).put("name", app.label.take(72)))
+   val name = if (app.component.packageName in VpnCommands.happPackages) "Happ" else app.label.take(72)
+   apps.put(JSONObject().put("id", i).put("name", name))
   }
   val context = JSONArray()
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
-   .put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+   .put("vpn_control", true).put("draft_sequences", true).put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   if (alternatives.isNotEmpty()) input.put("alternatives", JSONArray(alternatives.take(2).map { it.take(500) }))
-  val obj = request(base, token, input, cancellation)
+  return decodePlan(request(base, token, input, cancellation), command, catalog)
+ }
+
+ internal fun decodePlan(obj: JSONObject, command: String, catalog: VoiceCatalog): VoicePlan {
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
-  require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence"))
+  require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence","vpn_enable","vpn_disable"))
   val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
    ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))
+  val explicitVpn = VpnCommands.parse(command)
+  val isVpnAction = action == "vpn_enable" || action == "vpn_disable"
+  if (isVpnAction) {
+   require(listOf("target", "value", "reply").all { obj.optString(it).isBlank() })
+   val modelApp = app?.let { VpnCandidate(it.component.packageName, it.label) }
+   if (explicitVpn == null || !VpnCommands.matchesPlan(explicitVpn, action == "vpn_enable", modelApp)) {
+    val suggestion = if (action == "vpn_enable") "Включи VPN" else "Выключи VPN"
+    return VoicePlan("reply", null, "", "",
+     "Похоже, речь про VPN. Скажи «$suggestion» и назови приложение, если нужно. Пока ничего не меняю.")
+   }
+  } else if (explicitVpn != null) {
+   // Older Workers do not know VPN actions. Keep the explicit request, without using a mismatching plan.
+   if (!obj.optBoolean("vpn_control")) return VoicePlan("vpn_legacy", null, "", "", "")
+   val explanation = obj.optString("reply").trim().take(500)
+   return VoicePlan("reply", null, "", "", explanation.ifBlank {
+    "DeepSeek не вернул действие VPN. Ничего не переключаю."
+   })
+  }
   val explicitlyNamed = ScreenCommand.namedMap(command)
   if (action in setOf("open_app", "route", "sequence") && app != null && explicitlyNamed != null) {
    require(app.component.packageName == explicitlyNamed) { "DeepSeek выбрал другое приложение карт." }
@@ -81,6 +103,8 @@ object DeepSeekClient {
     require(when (kind) {
      "open_app" -> index == 0
      "click" -> label.length in 1..80 && ScreenCommand.isNavigationLabel(label)
+     "fill" -> index == items.length() - 1 && ScreenCommand.isDraftField(label) &&
+      query.length in 1..500 && ScreenCommand.sequenceContainsDraft(command, query)
      "search_2gis" -> index == items.length() - 1 && query.length in 1..180 &&
       ScreenCommand.isMapPackage(app.component.packageName)
      else -> false

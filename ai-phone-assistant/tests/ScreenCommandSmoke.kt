@@ -43,5 +43,9 @@ fun main() {
  check(ScreenCommand.mapQuery("Найди ресторан в 2ГИС") == "ресторан")
  check(ScreenCommand.namedMap("в Яндекс Картах") == "ru.yandex.yandexmaps")
  check(ScreenCommand.mapQuery("Открой такси и найди адрес") == null)
+ check(ScreenCommand.sequenceContainsDraft("Открой Озон и введи «пылесос, белый»", "пылесос белый"))
+ check(!ScreenCommand.sequenceContainsDraft("Введи маршрут на 113", "11"))
+ check(!ScreenCommand.sequenceContainsDraft("Введи адрес", "Вологодская 11"))
+ check(!ScreenCommand.isDraftField("Пароль"))
  println("Command checks passed")
 }

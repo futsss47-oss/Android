@@ -91,4 +91,28 @@ parsed = await call(plan('Открой Озон'));
 assert.equal(parsed.status,200);
 assert.equal((await parsed.json()).action,'reply');
 assert.equal((await call({...plan('x'),alternatives:['a','b','c']})).status,400);
+const garbledVpn = {...plan('выключи ви пен через хаб'),vpn_control:true,
+ apps:[...apps,{id:6,name:'Happ'},{id:7,name:'Gaming Hub'}]};
+model = {action:'vpn_disable', app_id:6};
+assert.deepEqual(await (await call(garbledVpn)).json(),{
+ protocol:2,action:'vpn_disable',app_id:6,target:'',value:'',reply:'',vpn_control:true
+});
+assert.match(sent.messages[0].content,/Never claim the state has changed/);
+assert.match(sent.messages[0].content,/выключи ви пен через хаб/);
+assert.equal(JSON.parse(sent.messages.at(-1).content).command,garbledVpn.command);
+assert.equal((await (await call({...garbledVpn,vpn_control:false})).json()).action,'reply');
+model = {action:'vpn_disable',app_id:99};
+assert.equal((await (await call(garbledVpn)).json()).action,'reply');
+model = {action:'vpn_disable',app_id:6,value:'extra'};
+assert.equal((await (await call(garbledVpn)).json()).action,'reply');
+model = {action:'vpn_enable',app_id:null};
+assert.equal((await (await call({...garbledVpn,command:'включи VPN'})).json()).action,'vpn_enable');
+const draftInput = {...plan('Открой Ozon, нажми Поиск и введи пылесос'),command_sequences:true,draft_sequences:true};
+model = {action:'sequence',app_id:1,steps:[{action:'open_app'},{action:'click',target:'Поиск'},
+ {action:'fill',target:'Поиск',value:'пылесос'}]};
+assert.equal((await (await call(draftInput)).json()).steps.at(-1).action,'fill');
+assert.match(sent.messages[0].content,/fill may be the final step only/);
+assert.equal((await (await call({...draftInput,draft_sequences:false})).json()).action,'reply');
+model.steps.push({action:'click',target:'Оплатить'});
+assert.equal((await (await call(draftInput)).json()).action,'reply');
 console.log('Worker v2: mock/protocol checks passed (not live DeepSeek).');

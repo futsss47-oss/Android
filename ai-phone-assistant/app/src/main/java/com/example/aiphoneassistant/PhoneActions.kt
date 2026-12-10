@@ -59,7 +59,8 @@ class PhoneActions(private val context: Context) {
    it.component.packageName != "com.android.settings" }.distinctBy { it.component.packageName }
   // Send labels and temporary numeric IDs only. Keep package names and any screen content local.
   val priority = installed.firstOrNull { it.component.packageName == current }
-  val apps = (listOfNotNull(priority) + installed.filter { it != priority }).take(200)
+  val vpnApps = installed.filter { it.component.packageName in VpnCommands.happPackages }
+  val apps = (listOfNotNull(priority) + vpnApps + installed).distinctBy { it.component.packageName }.take(200)
   return VoiceCatalog(apps, if (priority == null) null else 0)
  }
 
@@ -189,6 +190,12 @@ class PhoneActions(private val context: Context) {
          if (success) runStep(index + 1, message) else callback(message)
         }, isCurrent = isCurrent)
        }
+       "fill" -> {
+        require(index == plan.steps.lastIndex && ScreenCommand.isDraftField(step.target))
+        val service = if (index == 1 && plan.steps[0].action == "open_app") startScreen(app)
+         else requireService(accessibility)
+        service.fillAfterLaunch(pkg, listOf(step.target), step.value, callback, isCurrent = isCurrent)
+       }
        "map_search" -> {
         val query = rememberedPlace(step.value)
         val link = when (pkg) {
@@ -231,14 +238,14 @@ class PhoneActions(private val context: Context) {
    "fill" -> {
     val app = requireNotNull(selected)
     require(ScreenCommand.isDraftField(plan.target)) { "Это поле нужно заполнить вручную." }
-    startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback)
+    startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback, isCurrent = isCurrent)
    }
    "taxi" -> {
     val app = selected ?: taxiApp()
     require(plan.value.isNotBlank() || app.component.packageName == "ru.yandex.taxi") { "Назови адрес назначения." }
     val service = startScreen(app)
     service.fillAfterLaunch(app.component.packageName,
-     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), rememberedPlace(plan.value), callback, taxi = app.component.packageName == "ru.yandex.taxi")
+     listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"), rememberedPlace(plan.value), callback, taxi = app.component.packageName == "ru.yandex.taxi", isCurrent = isCurrent)
    }
    "route" -> {
     val app = requireNotNull(selected)
@@ -246,7 +253,7 @@ class PhoneActions(private val context: Context) {
     if (pkg == "ru.yandex.yandexmaps" && plan.target.isBlank()) {
      startScreen(app).fillAfterLaunch(pkg,
       listOf("Куда", "Куда едем", "Куда поедем", "Адрес назначения", "Введите адрес назначения"),
-      rememberedPlace(plan.value), callback, mapRoute = true)
+      rememberedPlace(plan.value), callback, mapRoute = true, isCurrent = isCurrent)
      return
     }
     val link = when (pkg) {

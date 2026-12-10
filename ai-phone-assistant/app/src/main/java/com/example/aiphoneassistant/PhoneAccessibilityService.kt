@@ -158,7 +158,9 @@ class PhoneAccessibilityService : AccessibilityService() {
  private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
 
  internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String,
-  callback: (String) -> Unit, mapRoute: Boolean = false, taxi: Boolean = false) {
+  callback: (String) -> Unit, mapRoute: Boolean = false, taxi: Boolean = false,
+  isCurrent: () -> Boolean = { true }) {
+  if (!isCurrent()) return
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
   val keys = labels.map(ScreenCommand::key).toSet()
@@ -168,6 +170,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   val isDestination = taxi || keys == destinationFields.toSet()
   fun finish(message: String) {
    cancelClick()
+   if (!isCurrent()) return
    notifyUser(message)
    callback(message)
   }
@@ -190,11 +193,11 @@ class PhoneAccessibilityService : AccessibilityService() {
    fun findAddress(root: AccessibilityNodeInfo): Boolean? {
     if (addressOcrPending) return null
     val job = this
-    val current = { pendingClick === job && android.os.SystemClock.elapsedRealtime() < deadline }
+    val current = { pendingClick === job && isCurrent() && android.os.SystemClock.elapsedRealtime() < deadline }
     val onVisual: ((Boolean?) -> Unit)? = if (!addressOcrAttempted &&
       android.os.SystemClock.elapsedRealtime() >= started + 1300) { result ->
      addressOcrPending = false
-     if (pendingClick === job) {
+     if (pendingClick === job && isCurrent()) {
       if (result == false) finish("Не удалось выбрать адрес автоматически. Нажми нужную подсказку вручную.")
       else {
        if (result == true) taxiSuggestionClickedAt = android.os.SystemClock.elapsedRealtime()
@@ -212,6 +215,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     return clicked
    }
    override fun run() {
+    if (pendingClick !== this) return
+    if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
     if (root != null) {
      try {
@@ -228,7 +233,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val (fingerprint, clicked) = if (TaxiAddressMatch.isAddressCommand(value)) {
          if (countDropdowns(root, targetPackage) != 1) null to null
          else chooseTaxiSuggestion(root, targetPackage, value, keys, genericFingerprint, requirePopup = true)
-        } else chooseFirstDropdownOption(root, targetPackage, genericFingerprint, { pendingClick === this }, value)
+        } else chooseFirstDropdownOption(root, targetPackage, genericFingerprint, { pendingClick === this && isCurrent() }, value)
         genericFingerprint = fingerprint
         if (clicked != null) {
          finish(if (clicked) "Ввёл текст и выбрал подсказку. Проверь результат. Ничего не отправил."
@@ -332,7 +337,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val expectedWindow = root.windowId
         val running = this
         try {
-         ScreenOcr.read(this@PhoneAccessibilityService, { pendingClick === running }) { text ->
+         ScreenOcr.read(this@PhoneAccessibilityService, { pendingClick === running && isCurrent() }) { text ->
           val words = ScreenCommand.key(text)
           if (ScreenCommand.taxiDestinationFields.any { words.contains(it) }) visualDestinationWindow = expectedWindow
          }

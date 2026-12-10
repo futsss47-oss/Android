@@ -13,7 +13,7 @@ internal object VpnCommands {
  fun happAction(packageName: String, enable: Boolean): String? =
   if (packageName !in happPackages) null else if (enable) "happ://connect" else "happ://disconnect"
 
- private val stem = """(?:впн|в\s*п\s*н|vpn|v\s*p\s*n)"""
+ private val stem = """(?:впн|в\s*п\s*н|vpn|v\s*p\s*n|ви\s+п(?:и|е)\s*[еэ]н|ви\s+пен|вэ\s+пэ\s+эн|випиэн|випен)"""
  private val on = setOf("включи", "включить", "запусти", "запустить", "подключи", "подключить", "активируй")
  private val off = setOf("выключи", "выключить", "отключи", "отключить", "останови", "остановить", "отсоедини", "разорви", "деактивируй")
  private val toggles = on + off
@@ -42,6 +42,13 @@ internal object VpnCommands {
   return VpnCommand(verb in on, app.ifBlank { null })
  }
 
+ // The model may interpret paraphrases but cannot invent permission to change networking.
+ fun matchesPlan(command: VpnCommand, modelEnable: Boolean, modelApp: VpnCandidate?): Boolean {
+  if (command.enable != modelEnable) return false
+  if (command.app == null) return modelApp == null
+  return modelApp != null && targetMatches(command.app, listOf(modelApp)).isNotEmpty()
+ }
+
  fun exactLabel(text: CharSequence?, enable: Boolean): Boolean =
   text != null && key(text.toString()) in if (enable) positiveLabels else negativeLabels
 
@@ -60,10 +67,10 @@ internal object VpnCommands {
  fun targetMatches(hint: String, candidates: List<VpnCandidate>): List<VpnCandidate> {
   val input = key(hint)
   val wanted = aliases[input] ?: input
+  if (wanted == "happ") return candidates.filter { it.packageName in happPackages }
   return candidates.filter {
    val name = key(it.label)
-   wanted == name || wanted == key(it.packageName) || name.removeSuffix(" vpn") == wanted ||
-    (wanted == "happ" && it.packageName in happPackages)
+   wanted == name || wanted == key(it.packageName) || name.removeSuffix(" vpn") == wanted
   }
  }
 
