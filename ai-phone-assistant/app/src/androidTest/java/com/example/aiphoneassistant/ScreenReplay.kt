@@ -26,7 +26,7 @@ internal object ScreenReplay {
    } finally { root.recycle() }
   }
   fun waitFor(predicate: () -> Boolean): Boolean {
-   repeat(40) { if (predicate()) return true; SystemClock.sleep(120) }
+   repeat(100) { if (predicate()) return true; SystemClock.sleep(120) }
    return false
   }
   fun launch(mode: String) {
@@ -34,7 +34,18 @@ internal object ScreenReplay {
    check(!output.contains("Error")) { "Fixture did not start: $mode" }
    check(waitFor { marker() == "RESULT=none" }) { "Missing initial fixture marker: $mode" }
   }
-  check(waitFor { PhoneAccessibilityService.instance != null }) { "Accessibility service not connected for $target" }
+  // Starting instrumentation may force-stop the target and its already enabled service.
+  // Bring the target back to foreground, then change the test-only setting to trigger a fresh bind.
+  onShell("am start -W -n $target/com.example.aiphoneassistant.MainActivity")
+  onShell("settings delete secure enabled_accessibility_services")
+  onShell("settings put secure enabled_accessibility_services $target/.PhoneAccessibilityService")
+  onShell("settings put secure accessibility_enabled 1")
+  check(waitFor { PhoneAccessibilityService.instance != null }) {
+   val detail = onShell("dumpsys accessibility").lineSequence()
+    .filter { it.contains("Bound services", true) || it.contains("Enabled services", true) || it.contains("Binding services", true) }
+    .take(6).joinToString(" ")
+   "Accessibility service not connected for $target. $detail"
+  }
   val outcomes = mutableListOf<String>()
   fun click(mode: String, label: String, expected: String, clickExpected: Boolean, pkg: String = fixture) {
    launch(mode)
