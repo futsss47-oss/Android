@@ -1,0 +1,57 @@
+package com.example.aiphoneassistant
+
+import android.app.Activity
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.TextView
+import android.text.Editable
+import android.text.TextWatcher
+
+/** A separate test APK with deterministic state markers, never shipped in the assistant. */
+class ReplayFixtureActivity : Activity() {
+ override fun onCreate(savedInstanceState: Bundle?) {
+  super.onCreate(savedInstanceState)
+  val mode = intent.getStringExtra("mode") ?: "unique"
+  val surface = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 16, 16, 16) }
+  val result = TextView(this).apply { text = "RESULT=none" }
+  surface.addView(result)
+  fun button(label: String, key: String) {
+   surface.addView(Button(this).apply { text = label; setOnClickListener { result.text = "RESULT=$key" } })
+  }
+  when (mode) {
+   "unique", "wrong" -> button("Поиск", "primary")
+   "duplicate" -> { button("Поиск", "primary"); button("Поиск", "secondary") }
+   "fill" -> surface.addView(EditText(this).apply {
+    hint = "Поиск"
+    setSingleLine()
+    showSoftInputOnFocus = false
+    addTextChangedListener(object : TextWatcher {
+     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+     override fun afterTextChanged(s: Editable?) { result.text = "RESULT=$s" }
+    })
+   })
+   "safe_list", "blocked_first", "blank_first" -> {
+    val popup = LinearLayout(this).apply {
+     orientation = LinearLayout.VERTICAL
+     contentDescription = "Выпадающий список"
+     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+    val first = when (mode) { "blocked_first" -> "Отправить"; "blank_first" -> ""; else -> "Озон" }
+    for ((i, label) in listOf(first, "Wildberries").withIndex()) {
+     popup.addView(RadioButton(this).apply {
+      text = label
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+      setOnClickListener { result.text = if (i == 0) "RESULT=first" else "RESULT=second" }
+     })
+    }
+    surface.addView(popup)
+   }
+  }
+  setContentView(surface)
+ }
+}

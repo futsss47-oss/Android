@@ -13,10 +13,25 @@ import java.util.concurrent.TimeUnit
 
 /** Exercises the production JNI worker with a Russian fixture. No microphone or Internet required. */
 class GigaAmInstrument : Instrumentation() {
- override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+ private var replayScreen = false
+ override fun onCreate(arguments: Bundle?) {
+  replayScreen = arguments?.getString("replay") == "screen"
+  super.onCreate(arguments)
+  start()
+ }
 
  override fun onStart() {
   val report = Bundle()
+  if (replayScreen) {
+   try {
+    report.putString("stream", "UI_REPLAY_OK: ${ScreenReplay.run(this)}\n")
+    finish(Activity.RESULT_OK, report)
+   } catch (problem: Throwable) {
+    report.putString("stream", "UI_REPLAY_FAILED: ${problem.message}\n")
+    finish(Activity.RESULT_CANCELED, report)
+   }
+   return
+  }
   val main = Handler(Looper.getMainLooper())
   var worker: GigaAmSpeech? = null
   try {

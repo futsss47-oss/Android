@@ -1,0 +1,69 @@
+package com.example.aiphoneassistant
+
+import android.app.Instrumentation
+import android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Exercise the real service against a different package, with observable results and no network. */
+internal object ScreenReplay {
+ fun run(test: Instrumentation): String {
+  val ui = test.getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+  val fixture = test.context.packageName
+  val target = test.targetContext.packageName
+  fun onShell(command: String): String =
+   ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).bufferedReader().use { it.readText() }
+
+  fun marker(): String? {
+   val root = ui.rootInActiveWindow ?: return null
+   try {
+    if (root.packageName?.toString() != fixture) return null
+    val matches = root.findAccessibilityNodeInfosByText("RESULT=")
+    try { return matches.firstNotNullOfOrNull { it.text?.toString()?.takeIf { value -> value.startsWith("RESULT=") } } }
+    finally { matches.forEach { it.recycle() } }
+   } finally { root.recycle() }
+  }
+  fun waitFor(predicate: () -> Boolean): Boolean {
+   repeat(40) { if (predicate()) return true; SystemClock.sleep(120) }
+   return false
+  }
+  fun launch(mode: String) {
+   val output = onShell("am start -W -f 0x10008000 -n $fixture/com.example.aiphoneassistant.ReplayFixtureActivity --es mode $mode")
+   check(!output.contains("Error")) { "Fixture did not start: $mode" }
+   check(waitFor { marker() == "RESULT=none" }) { "Missing initial fixture marker: $mode" }
+  }
+  check(waitFor { PhoneAccessibilityService.instance != null }) { "Accessibility service not connected for $target" }
+  val outcomes = mutableListOf<String>()
+  fun click(mode: String, label: String, expected: String, clickExpected: Boolean, pkg: String = fixture) {
+   launch(mode)
+   val done = CountDownLatch(1)
+   var clicked = false
+   test.runOnMainSync {
+    checkNotNull(PhoneAccessibilityService.instance).clickAfterLaunch(pkg, label, onStep = { success, _ ->
+     clicked = success
+     done.countDown()
+    })
+   }
+   check(done.await(10, TimeUnit.SECONDS)) { "Click callback timed out: $mode" }
+   check(clicked == clickExpected && waitFor { marker() == "RESULT=$expected" }) { "Unexpected $mode: clicked=$clicked, marker=${marker()}" }
+   outcomes += mode
+  }
+  click("unique", "Поиск", "primary", true)
+  click("duplicate", "Поиск", "none", false)
+  click("safe_list", "первый вариант", "first", true)
+  click("blocked_first", "первый вариант", "none", false)
+  click("blank_first", "первый вариант", "none", false)
+  click("wrong", "Поиск", "none", false, pkg = "org.example.foreign_fixture")
+  launch("fill")
+  val done = CountDownLatch(1)
+  test.runOnMainSync {
+   checkNotNull(PhoneAccessibilityService.instance).fillAfterLaunch(fixture, listOf("Поиск"), "Вологодская 11",
+    callback = { done.countDown() })
+  }
+  check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "RESULT=Вологодская 11" }) { "Draft was not entered: ${marker()}" }
+  outcomes += "fill"
+  return outcomes.joinToString(", ")
+ }
+}

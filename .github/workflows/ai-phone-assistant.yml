@@ -143,3 +143,36 @@ jobs:
             timeout 120s bash ai-phone-assistant/tests/system-settings-smoke.sh &&
             echo 'Starting native offline speech check' &&
             timeout 300s bash ai-phone-assistant/tests/gigaam-native-smoke.sh
+  screen-replay:
+    if: github.ref == 'refs/heads/feature/ai-phone-assistant-navigation'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIPhoneAssistant-debug-apk
+          path: debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIPhoneAssistant-gigaam-instrument
+          path: instrument
+      - name: Enable the hosted runner's emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --match-name=kvm
+      - name: Exercise cross-package accessibility on a disposable Android 15 emulator
+        uses: reactivecircus/android-emulator-runner@0a638108440efd5c7f980e6ba145dbcdd8f32009 # v2.37.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash ai-phone-assistant/tests/screen-replay.sh
