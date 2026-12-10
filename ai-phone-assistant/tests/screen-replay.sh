@@ -18,6 +18,6 @@ adb shell settings put secure enabled_accessibility_services "$service"
 adb shell settings put secure accessibility_enabled 1
 if ! timeout 120s adb shell am instrument -w -e replay screen "$app.test/$app.GigaAmInstrument" | tee /tmp/aipa-screen-replay.log ||
    ! grep -Fq 'UI_REPLAY_OK:' /tmp/aipa-screen-replay.log; then
-  adb logcat -d -t 2000 -s AndroidRuntime:E ActivityTaskManager:I | tail -160 >&2 || true
+  adb logcat -d -b crash -b main -b system -s AndroidRuntime:E ActivityTaskManager:I ReplayFixture:I | tail -180 >&2 || true
   exit 1
 fi

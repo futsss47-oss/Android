@@ -16,7 +16,17 @@ internal object ScreenReplay {
   fun onShell(command: String): String =
    ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
-  fun marker(): String = onShell("run-as $fixture cat files/replay-result.txt").trim()
+  fun marker(): String {
+   val file = onShell("run-as $fixture cat files/replay-result.txt").trim()
+   if (file.isNotBlank()) return file
+   val root = ui.rootInActiveWindow ?: return ""
+   try {
+    if (root.packageName?.toString() != fixture) return ""
+    val matches = root.findAccessibilityNodeInfosByText("RESULT=")
+    try { return matches.firstNotNullOfOrNull { it.text?.toString()?.takeIf { value -> value.startsWith("RESULT=") }?.removePrefix("RESULT=") }.orEmpty() }
+    finally { matches.forEach { it.recycle() } }
+   } finally { root.recycle() }
+  }
   fun hasFixtureForeground(): Boolean = PhoneAccessibilityService.instance?.isForeground(fixture) == true
   fun report(mode: String) {
    test.sendStatus(0, android.os.Bundle().apply { putString("stream", "UI_CASE_OK: $mode\n") })
@@ -27,7 +37,7 @@ internal object ScreenReplay {
   }
   fun launch(mode: String) {
    onShell("run-as $fixture rm -f files/replay-result.txt")
-   val output = onShell("am start -W -f 0x10008000 -n $fixture/com.example.aiphoneassistant.ReplayFixtureActivity --es mode $mode")
+   val output = onShell("am start -W -f 0x30000000 -n $fixture/com.example.aiphoneassistant.ReplayFixtureActivity --es mode $mode")
    check(!output.contains("Error")) { "Fixture did not start: $mode" }
    check(waitFor { marker() == "$mode:none" && hasFixtureForeground() }) {
     val top = onShell("dumpsys activity activities").lineSequence().filter { it.contains("topResumedActivity") }
