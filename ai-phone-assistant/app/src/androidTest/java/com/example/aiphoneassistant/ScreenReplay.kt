@@ -16,23 +16,24 @@ internal object ScreenReplay {
   fun onShell(command: String): String =
    ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
-  fun marker(): String? {
-   val root = ui.rootInActiveWindow ?: return null
-   try {
-    if (root.packageName?.toString() != fixture) return null
-    val matches = root.findAccessibilityNodeInfosByText("RESULT=")
-    try { return matches.firstNotNullOfOrNull { it.text?.toString()?.takeIf { value -> value.startsWith("RESULT=") } } }
-    finally { matches.forEach { it.recycle() } }
-   } finally { root.recycle() }
+  fun marker(): String = onShell("run-as $fixture cat files/replay-result.txt").trim()
+  fun hasFixtureForeground(): Boolean = PhoneAccessibilityService.instance?.isForeground(fixture) == true
+  fun report(mode: String) {
+   test.sendStatus(0, android.os.Bundle().apply { putString("stream", "UI_CASE_OK: $mode\n") })
   }
   fun waitFor(predicate: () -> Boolean): Boolean {
    repeat(100) { if (predicate()) return true; SystemClock.sleep(120) }
    return false
   }
   fun launch(mode: String) {
+   onShell("run-as $fixture rm -f files/replay-result.txt")
    val output = onShell("am start -W -f 0x10008000 -n $fixture/com.example.aiphoneassistant.ReplayFixtureActivity --es mode $mode")
    check(!output.contains("Error")) { "Fixture did not start: $mode" }
-   check(waitFor { marker() == "RESULT=none" }) { "Missing initial fixture marker: $mode" }
+   check(waitFor { marker() == "$mode:none" && hasFixtureForeground() }) {
+    val top = onShell("dumpsys activity activities").lineSequence().filter { it.contains("topResumedActivity") }
+     .take(3).joinToString(" ")
+    "Missing initial fixture state: $mode, marker=${marker()}, top=$top, launch=${output.trim()}"
+   }
   }
   // Starting instrumentation may force-stop the target and its already enabled service.
   // Bring the target back to foreground, then change the test-only setting to trigger a fresh bind.
@@ -58,8 +59,9 @@ internal object ScreenReplay {
     })
    }
    check(done.await(10, TimeUnit.SECONDS)) { "Click callback timed out: $mode" }
-   check(clicked == clickExpected && waitFor { marker() == "RESULT=$expected" }) { "Unexpected $mode: clicked=$clicked, marker=${marker()}" }
+   check(clicked == clickExpected && waitFor { marker() == "$mode:$expected" }) { "Unexpected $mode: clicked=$clicked, marker=${marker()}" }
    outcomes += mode
+   report(mode)
   }
   click("unique", "Поиск", "primary", true)
   click("duplicate", "Поиск", "none", false)
@@ -73,8 +75,9 @@ internal object ScreenReplay {
    checkNotNull(PhoneAccessibilityService.instance).fillAfterLaunch(fixture, listOf("Поиск"), "Вологодская 11",
     callback = { done.countDown() })
   }
-  check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "RESULT=Вологодская 11" }) { "Draft was not entered: ${marker()}" }
+  check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "fill:Вологодская 11" }) { "Draft was not entered: ${marker()}" }
   outcomes += "fill"
+  report("fill")
   return outcomes.joinToString(", ")
  }
 }
