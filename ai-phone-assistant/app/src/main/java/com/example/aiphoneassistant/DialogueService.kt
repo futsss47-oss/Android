@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import org.json.JSONObject
@@ -48,6 +49,41 @@ class DialogueService : Service() {
  }
  private val reloadVoice = Runnable { if (active) initializeTts() }
  private var busy = false
+ private val standby = DialogueStandby()
+ private val standbyStatus = "Режим ожидания. Скажи «Дипсик»"
+ private var statusBeforeStandby = ""
+ private val standbyTimer = Runnable {
+  if (active && !busy && standby.expire(SystemClock.uptimeMillis())) {
+   statusBeforeStandby = lastStatus.removeSuffix("\nСлушаю").takeUnless { it == "Слушаю" }.orEmpty()
+   update(listeningStatus(statusBeforeStandby, standbyStatus))
+  }
+ }
+
+ private fun listeningStatus(previous: String, current: String): String =
+  if (previous.isBlank()) current else "$previous\n$current"
+
+ private fun scheduleStandby() {
+  main.removeCallbacks(standbyTimer)
+  standby.deadlineMs?.let { main.postAtTime(standbyTimer, it) }
+ }
+
+ private fun armStandby() {
+  standby.listen(SystemClock.uptimeMillis())
+  scheduleStandby()
+ }
+
+ private fun suspendStandby() {
+  standby.inactive()
+  scheduleStandby()
+ }
+
+ private fun handlePartial(hypothesis: String?) {
+  if (!active || busy || standby.phase == DialogueStandby.Phase.STANDBY) return
+  val partial = runCatching { JSONObject(hypothesis ?: "{}").optString("partial") }.getOrDefault("")
+  val before = standby.deadlineMs
+  standby.partial(partial.isNotBlank(), SystemClock.uptimeMillis())
+  if (before != standby.deadlineMs) scheduleStandby()
+ }
  private var activeRequest: DialogueRequest? = null
  private val requestDeadline = Runnable {
   if (activeRequest != null) {
@@ -133,13 +169,17 @@ class DialogueService : Service() {
     override fun onError(exception: Exception?) {
      if (active && session == sessionGeneration) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
     }
-    override fun onPartialResult(hypothesis: String?) {}
+    override fun onPartialResult(hypothesis: String?) {
+     if (session == sessionGeneration) handlePartial(hypothesis)
+    }
     override fun onFinalResult(hypothesis: String?) {}
     override fun onTimeout() {
      if (active && session == sessionGeneration) finish("Распознавание остановлено")
     }
    }
-   speech = SpeechService(engine, 16000f).also { it.startListening(listener) }
+   speech = SpeechService(engine, 16000f)
+   check(speech?.startListening(listener) == true) { "Не удалось запустить захват звука" }
+   armStandby()
    update("Слушаю")
   } catch (error: Exception) {
    finish("Микрофон недоступен: ${error.message}")
@@ -187,7 +227,25 @@ class DialogueService : Service() {
     candidates?.optJSONObject(index)?.optString("text")
    }).map(String::trim).filter(String::isNotEmpty).distinct().take(3)
   }.getOrDefault(emptyList())
-  val text = recognized.firstOrNull() ?: return
+  val text = recognized.firstOrNull()
+  if (standby.phase == DialogueStandby.Phase.STANDBY) {
+   // Standby speech never becomes lastRecognized, history, a TTS reply, or a request.
+   if (text != null && standby.wake(text, SystemClock.uptimeMillis())) {
+    scheduleStandby()
+    update(listeningStatus(statusBeforeStandby, "Слушаю"))
+    statusBeforeStandby = ""
+   }
+   return
+  }
+  if (text == null) {
+   standby.partial(false, SystemClock.uptimeMillis())
+   scheduleStandby()
+   return
+  }
+  if (DialogueStandby.isWakeWord(text)) {
+   armStandby()
+   return
+  }
   lastRecognized = text.take(500)
   if (spokenKey(text) in setOf("закончи диалог", "закончи разговор", "закончить диалог",
     "заверши диалог", "заверши разговор", "останови диалог", "стоп")) {
@@ -197,6 +255,7 @@ class DialogueService : Service() {
   pending = null
   pendingPlan = null
   busy = true
+  suspendStandby()
   speech?.setPause(true)
   val actions = PhoneActions(this)
   if (spokenKey(text) in setOf("прочитай экран", "что на экране", "прочитай текст на экране")) {
@@ -360,6 +419,7 @@ class DialogueService : Service() {
   val generation = ++actionGeneration
   val text = pendingText
   busy = true
+  suspendStandby()
   speech?.setPause(true)
   val deadline = Runnable {
    if (active && generation == actionGeneration) {
@@ -396,6 +456,7 @@ class DialogueService : Service() {
 
  private fun speak(message: String) {
   busy = true
+  suspendStandby()
   speech?.setPause(true)
   update(message)
   val engine = tts
@@ -435,13 +496,18 @@ class DialogueService : Service() {
   busy = false
   speech?.reset()
   speech?.setPause(false)
+  if (speech != null) armStandby()
   if (!lastStatus.endsWith("\nСлушаю")) update("$lastStatus\nСлушаю")
  }
 
  private fun update(message: String) {
   lastStatus = message
   if (active) {
-   val notificationText = if (pending != null) "Откройте помощник, чтобы продолжить" else "Диалог активен"
+   val notificationText = when {
+    standby.phase == DialogueStandby.Phase.STANDBY -> standbyStatus
+    pending != null -> "Откройте помощник, чтобы продолжить"
+    else -> "Диалог активен"
+   }
    getSystemService(NotificationManager::class.java).notify(64, notification(notificationText))
   }
   observer?.invoke()
@@ -457,6 +523,8 @@ class DialogueService : Service() {
   if (active) PhoneAccessibilityService.instance?.cancelClick()
   active = false
   busy = false
+  suspendStandby()
+  statusBeforeStandby = ""
   pending = null
   pendingPlan = null
   waitingForSpeech = null

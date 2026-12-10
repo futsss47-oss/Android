@@ -73,6 +73,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   handler.postDelayed(click, 250)
  }
 
+ private val taxiSearchFields = setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
  private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
 
  internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String,
@@ -98,6 +99,9 @@ class PhoneAccessibilityService : AccessibilityService() {
    var destinationFilled = false
    var checkedScreenshot = false
    var visualDestinationWindow: Int? = null
+   var typedDestinationWindow: Int? = null
+   var lastTaxiSuggestion: List<String>? = null
+   var taxiSuggestionClickedAt: Long? = null
    override fun run() {
     val root = rootInActiveWindow
     if (root != null) {
@@ -117,11 +121,36 @@ class PhoneAccessibilityService : AccessibilityService() {
          ClickResult.NOT_READY -> Unit
         }
        }
-       val alt = if (destinationOpened && taxi) destinationKeys + setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
+       val alt = if (destinationOpened && taxi) destinationKeys + taxiSearchFields
         else if (destinationOpened) destinationKeys + setOf("поиск адреса", "введите адрес") else destinationKeys
        if (destinationFilled) {
+        if (taxi && targetPackage == "ru.yandex.taxi") {
+         val selectedAt = taxiSuggestionClickedAt
+         if (selectedAt != null) {
+          if (hasTaxiRoutePreview(root, targetPackage, value)) {
+           finish("Адрес назначения выбран. Проверь маршрут в Яндекс Go. Заказ не отправлен.")
+           return
+          }
+          if (android.os.SystemClock.elapsedRealtime() >= selectedAt + 1200) {
+           finish("Нажал точную подсказку. Проверь адрес назначения в Яндекс Go. Заказ не отправлен.")
+           return
+          }
+         } else if (typedDestinationWindow == root.windowId) {
+          val (fingerprint, clicked) = chooseTaxiSuggestion(root, targetPackage, value, destinationKeys, lastTaxiSuggestion)
+          lastTaxiSuggestion = fingerprint
+          if (clicked == false) {
+           finish("Не удалось выбрать адрес автоматически. Нажми нужную подсказку вручную.")
+           return
+          }
+          if (clicked == true) taxiSuggestionClickedAt = android.os.SystemClock.elapsedRealtime()
+         }
+         if (taxiSuggestionClickedAt != null || android.os.SystemClock.elapsedRealtime() < deadline) {
+          handler.postDelayed(this, 250)
+         } else finish("Ввёл адрес. Выбери нужный вариант на экране.")
+         return
+        }
         when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
-         ClickResult.CLICKED -> { finish(if (taxi) "Выбрал адрес назначения. Проверь маршрут в Яндекс Go." else "Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
+         ClickResult.CLICKED -> { finish("Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
          ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант на экране."); return }
          ClickResult.NOT_READY -> Unit
         }
@@ -129,6 +158,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         ClickResult.CLICKED -> {
          if (mapRoute || taxi) {
           destinationFilled = true
+          typedDestinationWindow = root.windowId
           handler.postDelayed(this, 250)
           return
          }
@@ -187,6 +217,7 @@ class PhoneAccessibilityService : AccessibilityService() {
      } finally { root.recycle() }
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
+    else if (taxiSuggestionClickedAt != null) finish("Нажал точную подсказку. Проверь адрес назначения в Яндекс Go. Заказ не отправлен.")
     else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант на экране.")
     else if (visualDestinationWindow != null) finish("Вижу поле назначения, но Android не разрешил ввести в него адрес.")
     else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
@@ -194,6 +225,114 @@ class PhoneAccessibilityService : AccessibilityService() {
   }
   pendingClick = task
   handler.postDelayed(task, 250)
+ }
+
+ /** An address must be in a visible clickable suggestion row within the still-open destination search. */
+ private fun chooseTaxiSuggestion(root: AccessibilityNodeInfo, pkg: String, query: String, destinationKeys: Set<String>,
+  previous: List<String>?): Pair<List<String>?, Boolean?> {
+  data class Row(val node: AccessibilityNodeInfo, val labels: List<String>)
+  fun eligible(node: AccessibilityNodeInfo): Boolean =
+   node.packageName?.toString() == pkg && node.windowId == root.windowId &&
+    node.isVisibleToUser && node.isEnabled && !node.isEditable && !node.isPassword
+  fun labelsFor(row: AccessibilityNodeInfo): List<String>? {
+   val labels = mutableListOf<String>()
+   var count = 0
+   fun walk(node: AccessibilityNodeInfo, depth: Int): Boolean {
+    if (!node.isVisibleToUser) return true
+    if (++count > 28 || depth > 5 || !eligible(node) || (depth > 0 && node.isClickable)) return false
+    val current = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+     .flatMap(String::lines).map(String::trim).filter(String::isNotBlank)
+    if (current.any { !ScreenCommand.isNavigationLabel(it) }) return false
+    labels += current
+    for (i in 0 until node.childCount) {
+     val child = node.getChild(i) ?: continue
+     try { if (!walk(child, depth + 1)) return false } finally { child.recycle() }
+    }
+    return true
+   }
+   if (!row.isClickable || !row.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } || !walk(row, 0)) return null
+   return labels.distinct().sorted().takeIf { it.any(TaxiAddressMatch::isAddressLabel) }
+  }
+  fun collect(tree: AccessibilityNodeInfo, rows: MutableList<Row>): Boolean {
+   val focused = tree.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+   val destinationFocused = try {
+    if (focused.packageName?.toString() != pkg || focused.windowId != tree.windowId ||
+     !focused.isVisibleToUser || !focused.isEditable || !focused.isFocused || focused.isPassword || !focused.isEnabled) return false
+    val labeledBy = focused.labeledBy
+    val labels = try { listOfNotNull(focused.hintText, focused.contentDescription, labeledBy?.text)
+      .map { ScreenCommand.key(it.toString()) }
+    } finally { labeledBy?.recycle() }
+    if (labels.any { it.startsWith("откуда") || it.contains("посадки") || it.contains("подачи") }) return false
+    val text = focused.text?.toString().orEmpty()
+    TaxiAddressMatch.isSameSearchText(query, text) &&
+     (labels.isEmpty() || labels.any { it in destinationKeys || it in taxiSearchFields } ||
+      ScreenCommand.key(text) == ScreenCommand.key(query))
+   } finally { focused.recycle() }
+   if (!destinationFocused) return false
+   var seen = 0
+   var incomplete = false
+   var checkoutVisible = false
+   fun walk(node: AccessibilityNodeInfo, depth: Int) {
+    if (incomplete || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
+    if (++seen > 500 || depth > 30) { incomplete = true; return }
+    val keys = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).flatMap(String::lines)
+     .map(ScreenCommand::key)
+    if (keys.any { it == "заказать" || it.startsWith("заказать такси") || it == "подтвердить заказ" }) checkoutVisible = true
+    if (eligible(node) && node.isClickable) {
+     val labels = labelsFor(node)
+     if (labels != null) {
+      rows += Row(AccessibilityNodeInfo.obtain(node), labels)
+      return
+     }
+    }
+    for (i in 0 until node.childCount) {
+     val child = node.getChild(i) ?: continue
+     try { walk(child, depth + 1) } finally { child.recycle() }
+    }
+   }
+   walk(tree, 0)
+   return !incomplete && !checkoutVisible
+  }
+  fun matched(rows: List<Row>): Row? =
+   TaxiAddressMatch.uniqueRow(query, rows.map(Row::labels))?.let(rows::get)
+  val rows = mutableListOf<Row>()
+  val freshRows = mutableListOf<Row>()
+  try {
+   if (!collect(root, rows)) return null to null
+   val row = matched(rows) ?: return null to null
+   if (previous != row.labels) return row.labels to null
+   val current = rootInActiveWindow
+   try {
+    if (current == null || current.packageName?.toString() != pkg || current.windowId != root.windowId ||
+     !collect(current, freshRows)) return null to null
+    val fresh = matched(freshRows) ?: return null to null
+    if (fresh.node != row.node || fresh.labels != row.labels ||
+     !fresh.node.refresh() || labelsFor(fresh.node) != row.labels) return null to null
+    return row.labels to fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+   } finally { current?.recycle() }
+  } finally { rows.forEach { it.node.recycle() }; freshRows.forEach { it.node.recycle() } }
+ }
+
+ /** Only report a verified selection when the same exact address and a route action are visible. */
+ private fun hasTaxiRoutePreview(root: AccessibilityNodeInfo, pkg: String, query: String): Boolean {
+  var count = 0
+  var route = false
+  var address = false
+  var searching = false
+  fun walk(node: AccessibilityNodeInfo, depth: Int) {
+   if (++count > 300 || depth > 25 || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
+   val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+   val keys = labels.map(ScreenCommand::key)
+   if (node.isEditable && node.isFocused) searching = true
+   if (keys.any { it == "заказать" || it.startsWith("заказать такси") || it == "выбрать способ оплаты" }) route = true
+   if (!node.isEditable && TaxiAddressMatch.uniqueRow(query, listOf(labels)) == 0) address = true
+   for (i in 0 until node.childCount) {
+    val child = node.getChild(i) ?: continue
+    try { walk(child, depth + 1) } finally { child.recycle() }
+   }
+  }
+  walk(root, 0)
+  return count <= 300 && route && address && !searching
  }
 
  private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false, taxi: Boolean = false): ClickResult {
