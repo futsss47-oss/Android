@@ -27,5 +27,9 @@ fun main() {
  state.inactive() // While executing, speaking, or fully stopped, no timer or wake is active.
  check(state.deadlineMs == null && !state.expire(90_000) && !state.wake("Дипсик", 90_000))
  check(DialogueStandby.isWakeWord("Дипсик"))
+ check(DialogueStandby.withoutSpokenWakeWord("DeepSeek не ответил") == "модель не ответил")
+ check(DialogueStandby.withoutSpokenWakeWord("«Дип-Сик» и Дипсек") == "«модель» и модель")
+ check(DialogueStandby.withoutSpokenWakeWord("дипсиковый") == "дипсиковый")
+ check(!DialogueStandby.isWakeWord("Дипсик, открой карты")) // Not eligible for TTS barge-in.
  println("Dialogue standby smoke passed")
 }

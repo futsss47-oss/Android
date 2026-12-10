@@ -162,29 +162,52 @@ class DialogueService : Service() {
    val engine = Recognizer(loaded, 16000f)
    recognizer = engine
    engine.setMaxAlternatives(3)
-   val session = sessionGeneration
-   val listener = object : RecognitionListener {
-    override fun onResult(hypothesis: String?) {
-     if (session == sessionGeneration) handleRecognition(hypothesis)
-    }
-    override fun onError(exception: Exception?) {
-     if (active && session == sessionGeneration) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
-    }
-    override fun onPartialResult(hypothesis: String?) {
-     if (session == sessionGeneration) handlePartial(hypothesis)
-    }
-    override fun onFinalResult(hypothesis: String?) {}
-    override fun onTimeout() {
-     if (active && session == sessionGeneration) finish("Распознавание остановлено")
-    }
-   }
    speech = SpeechService(engine, 16000f)
-   check(speech?.startListening(listener) == true) { "Не удалось запустить захват звука" }
+   restartRecognition()
    armStandby()
    update("Слушаю")
   } catch (error: Exception) {
    finish("Микрофон недоступен: ${error.message}")
   }
+ }
+
+ private var recognitionGeneration = 0
+
+ // SpeechService posts results to the main looper. Give each capture mode a new listener
+ // so that a result queued by the previous mode cannot become a command after playback.
+ private fun restartRecognition(wakeForUtterance: String? = null) {
+  val capture = speech ?: return
+  val session = sessionGeneration
+  val captureGeneration = ++recognitionGeneration
+  capture.cancel()
+  recognizer?.reset()
+  val listener = object : RecognitionListener {
+   fun current(): Boolean = active && session == sessionGeneration && captureGeneration == recognitionGeneration
+   override fun onResult(hypothesis: String?) {
+    if (!current()) return
+    if (wakeForUtterance == null) {
+     handleRecognition(hypothesis)
+    } else if (waitingForSpeech == wakeForUtterance &&
+     DialogueStandby.isWakeWord(recognizedTexts(hypothesis).firstOrNull().orEmpty())) {
+     // Invalidate the utterance before stop(): queued onStop/onDone/onError must not
+     // reset the microphone after a new command has started.
+     waitingForSpeech = null
+     tts?.stop()
+     resumeListening()
+    }
+   }
+   override fun onError(exception: Exception?) {
+    if (current()) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
+   }
+   override fun onPartialResult(hypothesis: String?) {
+    if (current() && wakeForUtterance == null) handlePartial(hypothesis)
+   }
+   override fun onFinalResult(hypothesis: String?) {}
+   override fun onTimeout() {
+    if (current()) finish("Распознавание остановлено")
+   }
+  }
+  check(capture.startListening(listener)) { "Не удалось запустить захват звука" }
  }
 
  private fun initializeTts() {
@@ -219,15 +242,17 @@ class DialogueService : Service() {
   tts = if (chosenEngine == null) TextToSpeech(this, onInit) else TextToSpeech(this, onInit, chosenEngine)
  }
 
- private fun handleRecognition(hypothesis: String?) {
-  if (!active || busy) return
-  val recognized = runCatching {
+ private fun recognizedTexts(hypothesis: String?): List<String> = runCatching {
    val result = JSONObject(hypothesis ?: "{}")
    val candidates = result.optJSONArray("alternatives")
    (listOf(result.optString("text")) + (0 until (candidates?.length() ?: 0).coerceAtMost(3)).mapNotNull { index ->
     candidates?.optJSONObject(index)?.optString("text")
    }).map(String::trim).filter(String::isNotEmpty).distinct().take(3)
-  }.getOrDefault(emptyList())
+ }.getOrDefault(emptyList())
+
+ private fun handleRecognition(hypothesis: String?) {
+  if (!active || busy) return
+  val recognized = recognizedTexts(hypothesis)
   val text = recognized.firstOrNull()
   if (standby.phase == DialogueStandby.Phase.STANDBY) {
    // Standby speech never becomes lastRecognized, history, a TTS reply, or a request.
@@ -265,6 +290,16 @@ class DialogueService : Service() {
    mapChoice = null
    runDeviceCommand("Проверяю VPN…") { current, done ->
     vpn.run(vpnRequest, current, done)
+   }
+   return
+  }
+  val settingsRequest = SystemSettingsCommand.parse(text)
+  if (settingsRequest != null) {
+   vpn.cancel()
+   appChoice = null
+   mapChoice = null
+   runDeviceCommand("Открываю настройки телефона…") { current, done ->
+    SystemSettingsAccess.open(this, settingsRequest, current, done)
    }
    return
   }
@@ -368,6 +403,12 @@ class DialogueService : Service() {
    propose(text, VoicePlan("shanghai_hotels", null, "", "", ""))
    return
   }
+  when (val app = actions.specialAppLaunch(resolved ?: text,
+   if (resolved == null) recognized.drop(1) else emptyList())) {
+   PhoneActions.SpecialAppLaunch.Unhandled -> Unit
+   is PhoneActions.SpecialAppLaunch.Open -> { propose(text, app.plan); return }
+   is PhoneActions.SpecialAppLaunch.Message -> { respond(text, app.text); return }
+  }
   val rememberedApp = actions.rememberedLaunch(resolved ?: text)
   if (rememberedApp != null) {
    propose(text, rememberedApp)
@@ -389,6 +430,16 @@ class DialogueService : Service() {
     return
    }
   }
+  if (DropdownCommand.isFirstUtterance(text)) {
+   val service = PhoneAccessibilityService.instance
+   val application = service?.foregroundPackage()
+   if (service == null || application == null || application == packageName) {
+    speak("Открой выпадающий список в нужном приложении и скажи «Выбери первый вариант».")
+   } else runDeviceCommand("Смотрю выпадающий список…") { current, done ->
+    service.clickAfterLaunch(application, "первый вариант", done, isCurrent = current)
+   }
+   return
+  }
   update("DeepSeek разбирает команду…")
   val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
   val url = prefs.getString("url", "").orEmpty()
@@ -400,8 +451,9 @@ class DialogueService : Service() {
   thread(name = "dialogue-request") {
    val result = runCatching {
     val catalog = PhoneActions(this).voiceCatalog()
-    DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
+    val plan = DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
      alternatives = if (resolved == null) recognized.drop(1) else emptyList())
+    actions.validateSpecialAppTarget(resolved ?: text, plan)
    }
    main.post {
     if (!active || activeRequest !== request) return@post
@@ -508,10 +560,16 @@ class DialogueService : Service() {
   update(message)
   val engine = tts
   if (ttsReady && engine != null) {
-   val spoken = RussianVoice.spokenText(message)
+   val spoken = DialogueStandby.withoutSpokenWakeWord(RussianVoice.spokenText(message))
    if (spoken.isEmpty()) { resumeListening(); return }
    val id = (++utterance).toString()
    waitingForSpeech = id
+   try {
+    restartRecognition(wakeForUtterance = id)
+   } catch (error: Exception) {
+    finish("Микрофон недоступен: ${error.message}")
+    return
+   }
    if (engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
     main.postDelayed({
      if (waitingForSpeech == id) { engine.stop(); voiceFailed(id) }
@@ -540,9 +598,14 @@ class DialogueService : Service() {
  private fun resumeListening() {
   waitingForSpeech = null
   if (!active) return
+  try {
+   // Discard any audio/queued results from the TTS capture before accepting commands.
+   restartRecognition()
+  } catch (error: Exception) {
+   finish("Микрофон недоступен: ${error.message}")
+   return
+  }
   busy = false
-  speech?.reset()
-  speech?.setPause(false)
   if (speech != null) armStandby()
   if (!lastStatus.endsWith("\nСлушаю")) update("$lastStatus\nСлушаю")
  }
@@ -581,6 +644,7 @@ class DialogueService : Service() {
   appChoice = null
   mapChoice = null
   actionGeneration++
+  recognitionGeneration++
   sessionGeneration++
   cancelRequest()
   if (instance === this) instance = null

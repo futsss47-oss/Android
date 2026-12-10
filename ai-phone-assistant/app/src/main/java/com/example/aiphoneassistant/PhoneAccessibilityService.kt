@@ -33,9 +33,12 @@ class PhoneAccessibilityService : AccessibilityService() {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
   val expected = ScreenCommand.key(label)
-  val visualIcon = VisualIconMatcher.fromCommand(expected)
+  val firstOption = DropdownCommand.isFirst(expected)
+  val addressOption = TaxiAddressMatch.isAddressCommand(label) ||
+   (targetPackage in addressApps && TaxiAddressMatch.isAddressLabel(label))
+  val visualIcon = if (firstOption || addressOption) null else VisualIconMatcher.fromCommand(expected)
   val started = android.os.SystemClock.elapsedRealtime()
-  val deadline = started + 5000
+  val deadline = started + if (addressOption || firstOption) 7000 else 5000
   fun finish(message: String, clicked: Boolean = false) {
    cancelClick()
    notifyUser(message)
@@ -46,6 +49,9 @@ class PhoneAccessibilityService : AccessibilityService() {
    var targetSeen = false
    var dismissedOffer = false
    var visualChecked = false
+   var suggestionFingerprint: List<String>? = null
+   var suggestionOcrAttempted = false
+   var suggestionOcrPending = false
    override fun run() {
     if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
@@ -58,7 +64,38 @@ class PhoneAccessibilityService : AccessibilityService() {
       }
       if (active == targetPackage) {
        targetSeen = true
-       when (findAndClick(root, targetPackage, expected)) {
+       if (firstOption || addressOption) {
+        val query = if (addressOption) label else focusedAddressQuery(root, targetPackage)
+        if (suggestionOcrPending) return
+        val step = this
+        val current = { pendingClick === step && isCurrent() && android.os.SystemClock.elapsedRealtime() < deadline }
+        val onVisual: ((Boolean?) -> Unit)? = if (query != null && !suggestionOcrAttempted &&
+         android.os.SystemClock.elapsedRealtime() >= started + 1250) { result ->
+         suggestionOcrPending = false
+         if (pendingClick === step && isCurrent()) {
+          if (result == true) finish("Нажал точную подсказку адреса. Проверь результат на экране.", clicked = true)
+          else if (result == false) finish("Не удалось нажать точную подсказку. Выбери адрес вручную.")
+          else handler.postDelayed(step, 200)
+         }
+        } else null
+        val (fingerprint, clicked) = if (query != null) {
+         chooseTaxiSuggestion(root, targetPackage, query, destinationFields.toSet() + ScreenCommand.taxiDestinationFields,
+          suggestionFingerprint, current, onVisual, deadline, requirePopup = targetPackage !in addressApps)
+        } else chooseFirstDropdownOption(root, targetPackage, suggestionFingerprint, current)
+        if (fingerprint === visualSuggestionPending) {
+         suggestionOcrAttempted = true
+         suggestionOcrPending = true
+         return
+        }
+        suggestionFingerprint = fingerprint
+        if (clicked != null) {
+         val result = if (clicked) {
+          if (query == null) "Выбрал первый вариант из списка." else "Нажал точную подсказку адреса. Проверь результат на экране."
+         } else "Не удалось нажать безопасный вариант. Выбери его вручную."
+         finish(result, clicked)
+         return
+        }
+       } else when (findAndClick(root, targetPackage, expected)) {
         ClickResult.CLICKED -> { finish("Нажал «$label».", clicked = true); return }
         ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
         ClickResult.NOT_READY -> if (!dismissedOffer) {
@@ -104,13 +141,19 @@ class PhoneAccessibilityService : AccessibilityService() {
      } finally { root.recycle() }
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
-    else finish("На экране не нашёл доступную кнопку «$label».")
+    else finish(when {
+     firstOption -> "Не нашёл открытый список с доступными безопасными вариантами. Выбери нужный вручную."
+     addressOption -> "Не нашёл точную подсказку адреса в открытом поиске. Выбери нужный адрес вручную."
+     else -> "На экране не нашёл доступную кнопку «$label»."
+    })
    }
   }
   pendingClick = click
   handler.postDelayed(click, 250)
  }
 
+ private val visualSuggestionPending = listOf("<visual address selection pending>")
+ private val addressApps = setOf("ru.yandex.taxi", "ru.yandex.yandexmaps", "ru.dublgis.dgismobile", "com.google.android.apps.maps")
  private val taxiSearchFields = setOf("поиск адреса", "введите адрес", "найти адрес или место", "поиск")
  private val destinationFields = listOf("куда", "куда едем", "куда поедем", "адрес назначения", "введите адрес назначения")
 
@@ -140,6 +183,34 @@ class PhoneAccessibilityService : AccessibilityService() {
    var typedDestinationWindow: Int? = null
    var lastTaxiSuggestion: List<String>? = null
    var taxiSuggestionClickedAt: Long? = null
+   var genericFilledAt: Long? = null
+   var genericFingerprint: List<String>? = null
+   var addressOcrAttempted = false
+   var addressOcrPending = false
+   fun findAddress(root: AccessibilityNodeInfo): Boolean? {
+    if (addressOcrPending) return null
+    val job = this
+    val current = { pendingClick === job && android.os.SystemClock.elapsedRealtime() < deadline }
+    val onVisual: ((Boolean?) -> Unit)? = if (!addressOcrAttempted &&
+      android.os.SystemClock.elapsedRealtime() >= started + 1300) { result ->
+     addressOcrPending = false
+     if (pendingClick === job) {
+      if (result == false) finish("Не удалось выбрать адрес автоматически. Нажми нужную подсказку вручную.")
+      else {
+       if (result == true) taxiSuggestionClickedAt = android.os.SystemClock.elapsedRealtime()
+       handler.postDelayed(job, 200)
+      }
+     }
+    } else null
+    val (fingerprint, clicked) = chooseTaxiSuggestion(
+     root, targetPackage, value, destinationKeys, lastTaxiSuggestion, current, onVisual, deadline
+    )
+    if (fingerprint === visualSuggestionPending) {
+     addressOcrAttempted = true
+     addressOcrPending = true
+    } else lastTaxiSuggestion = fingerprint
+    return clicked
+   }
    override fun run() {
     val root = rootInActiveWindow
     if (root != null) {
@@ -147,6 +218,26 @@ class PhoneAccessibilityService : AccessibilityService() {
       val pkg = root.packageName?.toString()
       if (pkg == targetPackage) {
        targetSeen = true
+       val draftFilledAt = genericFilledAt
+       if (draftFilledAt != null) {
+        if (typedDestinationWindow != root.windowId ||
+         android.os.SystemClock.elapsedRealtime() >= draftFilledAt + 1400) {
+         finish("Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
+         return
+        }
+        val (fingerprint, clicked) = if (TaxiAddressMatch.isAddressCommand(value)) {
+         if (countDropdowns(root, targetPackage) != 1) null to null
+         else chooseTaxiSuggestion(root, targetPackage, value, keys, genericFingerprint, requirePopup = true)
+        } else chooseFirstDropdownOption(root, targetPackage, genericFingerprint, { pendingClick === this }, value)
+        genericFingerprint = fingerprint
+        if (clicked != null) {
+         finish(if (clicked) "Ввёл текст и выбрал подсказку. Проверь результат. Ничего не отправил."
+          else "Ввёл текст. Подсказку выбери вручную.")
+         return
+        }
+        handler.postDelayed(this, 200)
+        return
+       }
        if (taxi && !taxiOpened && !destinationOpened) {
         when (findAndClick(root, targetPackage, "такси")) {
          ClickResult.CLICKED -> {
@@ -174,8 +265,8 @@ class PhoneAccessibilityService : AccessibilityService() {
            return
           }
          } else if (typedDestinationWindow == root.windowId) {
-          val (fingerprint, clicked) = chooseTaxiSuggestion(root, targetPackage, value, destinationKeys, lastTaxiSuggestion)
-          lastTaxiSuggestion = fingerprint
+          val clicked = findAddress(root)
+          if (addressOcrPending) return
           if (clicked == false) {
            finish("Не удалось выбрать адрес автоматически. Нажми нужную подсказку вручную.")
            return
@@ -187,15 +278,42 @@ class PhoneAccessibilityService : AccessibilityService() {
          } else finish("Ввёл адрес. Выбери нужный вариант на экране.")
          return
         }
+        if (mapRoute && TaxiAddressMatch.isAddressLabel(value)) {
+         if (typedDestinationWindow == root.windowId) {
+          if (taxiSuggestionClickedAt != null) {
+           finish("Нажал точную подсказку адреса. Проверь маршрут на экране.")
+           return
+          }
+          val clicked = findAddress(root)
+          if (addressOcrPending) return
+          if (clicked != null) {
+           finish(if (clicked) "Нажал точную подсказку адреса. Проверь маршрут на экране."
+            else "Ввёл адрес. Выбери подсказку вручную.")
+           return
+          }
+         }
+         if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 250)
+         else finish("Ввёл адрес. Выбери нужный вариант на экране.")
+         return
+        }
         when (findAndClick(root, targetPackage, ScreenCommand.key(value))) {
          ClickResult.CLICKED -> { finish("Выбрал адрес в Яндекс Картах. Проверь маршрут на экране."); return }
          ClickResult.AMBIGUOUS -> { finish("Ввёл адрес. Выбери нужный вариант на экране."); return }
          ClickResult.NOT_READY -> Unit
         }
-       } else if (value.isNotBlank()) when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened, taxi)) {
+       } else if (value.isNotBlank()) {
+        val noPreviousDropdown = !taxi && !mapRoute && !isDestination && !DropdownCommand.blockedPackage(targetPackage) &&
+         countDropdowns(root, targetPackage) == 0
+        when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened, taxi)) {
         ClickResult.CLICKED -> {
          if (mapRoute || taxi) {
           destinationFilled = true
+          typedDestinationWindow = root.windowId
+          handler.postDelayed(this, 250)
+          return
+         }
+         if (noPreviousDropdown) {
+          genericFilledAt = android.os.SystemClock.elapsedRealtime()
           typedDestinationWindow = root.windowId
           handler.postDelayed(this, 250)
           return
@@ -206,6 +324,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
         ClickResult.NOT_READY -> Unit
+        }
        }
        if (taxi && value.isNotBlank() && !destinationFilled && !checkedScreenshot &&
         android.os.Build.VERSION.SDK_INT >= 34 && android.os.SystemClock.elapsedRealtime() - started >= 4500) {
@@ -265,19 +384,123 @@ class PhoneAccessibilityService : AccessibilityService() {
   handler.postDelayed(task, 250)
  }
 
+ private fun focusedAddressQuery(tree: AccessibilityNodeInfo, pkg: String): String? {
+  val focused = tree.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
+  return try {
+   if (focused.packageName?.toString() != pkg || !focused.isVisibleToUser || !focused.isEditable || focused.isPassword)
+    return null
+   val value = focused.text?.toString().orEmpty()
+   value.takeIf {
+    TaxiAddressMatch.isAddressCommand(it) || (pkg in addressApps && TaxiAddressMatch.isAddressLabel(it))
+   }
+  } finally { focused.recycle() }
+ }
+
+ private fun countDropdowns(tree: AccessibilityNodeInfo, pkg: String): Int? {
+  var visited = 0
+  var count = 0
+  var blocked = false
+  fun walk(node: AccessibilityNodeInfo, depth: Int) {
+   if (blocked || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
+   if (++visited > 500 || depth > 30) { blocked = true; return }
+   if (listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).flatMap(String::lines)
+     .any(DropdownCommand::blockingText)) { blocked = true; return }
+   if (DropdownCommand.isPopup(node.className?.toString(), node.contentDescription?.toString())) count++
+   for (index in 0 until node.childCount) {
+    val child = node.getChild(index) ?: continue
+    try { walk(child, depth + 1) } finally { child.recycle() }
+   }
+  }
+  walk(tree, 0)
+  return count.takeUnless { blocked }
+ }
+
+ /** Require a real popup, not arbitrary RecyclerView/feed buttons. Read and re-check every live row. */
+ private fun chooseFirstDropdownOption(root: AccessibilityNodeInfo, pkg: String, previous: List<String>?,
+  isCurrent: () -> Boolean, filledValue: String? = null): Pair<List<String>?, Boolean?> {
+  data class Row(val node: AccessibilityNodeInfo, val bounds: android.graphics.Rect, val labels: List<String>)
+  fun rowsIn(tree: AccessibilityNodeInfo, rows: MutableList<Row>): Boolean {
+   if (countDropdowns(tree, pkg) != 1) return false
+   if (filledValue != null) {
+    val focused = tree.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+    val hasValue = try {
+     focused.packageName?.toString() == pkg && focused.windowId == tree.windowId && focused.isEditable &&
+      !focused.isPassword && focused.isVisibleToUser && !focused.isShowingHintText &&
+      ScreenCommand.key(focused.text?.toString().orEmpty()) == ScreenCommand.key(filledValue)
+    } finally { focused.recycle() }
+    if (!hasValue) return false
+   }
+   var seen = 0
+   var incomplete = false
+   fun walk(node: AccessibilityNodeInfo, inPopup: Boolean, depth: Int) {
+    if (incomplete || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
+    if (++seen > 500 || depth > 30) { incomplete = true; return }
+    val popup = DropdownCommand.isPopup(node.className?.toString(), node.contentDescription?.toString())
+    if (inPopup && !popup && node.isEnabled && !node.isEditable && !node.isPassword &&
+     node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+     (node.collectionItemInfo != null || DropdownCommand.isSelectionItem(node.className?.toString()))) {
+     val labels = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).flatMap(String::lines)
+      .map(String::trim).filter(String::isNotBlank).distinct()
+     if (labels.isNotEmpty() && labels.all { ScreenCommand.isNavigationLabel(it) && !DropdownCommand.blockingText(it) }) {
+      val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+      if (!bounds.isEmpty) rows += Row(AccessibilityNodeInfo.obtain(node), bounds, labels)
+      return
+     }
+    }
+    for (index in 0 until node.childCount) {
+     val child = node.getChild(index) ?: continue
+     try { walk(child, inPopup || popup, depth + 1) } finally { child.recycle() }
+    }
+   }
+   walk(tree, false, 0)
+   return !incomplete
+  }
+  fun first(rows: List<Row>): Row? {
+   val sorted = rows.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+   val row = sorted.firstOrNull() ?: return null
+   if (sorted.count { it.bounds == row.bounds } != 1) return null
+   return row
+  }
+  fun fingerprint(row: Row): List<String> = row.labels + row.bounds.flattenToString()
+  val rows = mutableListOf<Row>()
+  val freshRows = mutableListOf<Row>()
+  try {
+   if (!isCurrent() || DropdownCommand.blockedPackage(pkg) || !rowsIn(root, rows)) return null to null
+   val row = first(rows) ?: return null to null
+   val signature = fingerprint(row)
+   if (signature != previous) return signature to null
+   val freshRoot = rootInActiveWindow ?: return null to null
+   try {
+    if (freshRoot.packageName?.toString() != pkg || freshRoot.windowId != root.windowId ||
+     !rowsIn(freshRoot, freshRows)) return null to null
+    val fresh = first(freshRows) ?: return null to null
+    if (fresh.node != row.node || fingerprint(fresh) != signature || !isCurrent()) return null to null
+    return signature to fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+   } finally { freshRoot.recycle() }
+  } finally { rows.forEach { it.node.recycle() }; freshRows.forEach { it.node.recycle() } }
+ }
+
  /** An address must be in a visible clickable suggestion row within the still-open destination search. */
  private fun chooseTaxiSuggestion(root: AccessibilityNodeInfo, pkg: String, query: String, destinationKeys: Set<String>,
-  previous: List<String>?): Pair<List<String>?, Boolean?> {
+  previous: List<String>?, isCurrent: () -> Boolean = { true },
+  onVisual: ((Boolean?) -> Unit)? = null, visualDeadline: Long? = null,
+  requirePopup: Boolean = false): Pair<List<String>?, Boolean?> {
   data class Row(val node: AccessibilityNodeInfo, val labels: List<String>)
+  val originalWindowId = root.windowId
+  fun nodeCouldBeSuggestion(node: AccessibilityNodeInfo): Boolean =
+   node.collectionItemInfo != null || DropdownCommand.isSelectionItem(node.className?.toString())
   fun eligible(node: AccessibilityNodeInfo): Boolean =
-   node.packageName?.toString() == pkg && node.windowId == root.windowId &&
+   node.packageName?.toString() == pkg && node.windowId == originalWindowId &&
     node.isVisibleToUser && node.isEnabled && !node.isEditable && !node.isPassword
   fun labelsFor(row: AccessibilityNodeInfo): List<String>? {
    val labels = mutableListOf<String>()
    var count = 0
    fun walk(node: AccessibilityNodeInfo, depth: Int): Boolean {
     if (!node.isVisibleToUser) return true
-    if (++count > 28 || depth > 5 || !eligible(node) || (depth > 0 && node.isClickable)) return false
+    if (++count > 28 || depth > 5 || !eligible(node)) return false
+    // An auxiliary clickable icon is not the row label. Skip its subtree, so a group
+    // of entire rows also cannot impersonate a single suggestion.
+    if (depth > 0 && node.isClickable) return true
     val current = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
      .flatMap(String::lines).map(String::trim).filter(String::isNotBlank)
     if (current.any { !ScreenCommand.isNavigationLabel(it) }) return false
@@ -289,9 +512,13 @@ class PhoneAccessibilityService : AccessibilityService() {
     return true
    }
    if (!row.isClickable || !row.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } || !walk(row, 0)) return null
-   return labels.distinct().sorted().takeIf { it.any(TaxiAddressMatch::isAddressLabel) }
+   return labels.distinct().sorted().takeIf {
+    it.any(TaxiAddressMatch::isAddressLabel) ||
+     (nodeCouldBeSuggestion(row) && it.isEmpty())
+   }
   }
   fun collect(tree: AccessibilityNodeInfo, rows: MutableList<Row>): Boolean {
+   if (requirePopup && countDropdowns(tree, pkg) != 1) return false
    val focused = tree.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
    val destinationFocused = try {
     if (focused.packageName?.toString() != pkg || focused.windowId != tree.windowId ||
@@ -315,12 +542,11 @@ class PhoneAccessibilityService : AccessibilityService() {
     if (++seen > 500 || depth > 30) { incomplete = true; return }
     val keys = listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).flatMap(String::lines)
      .map(ScreenCommand::key)
-    if (keys.any { it == "заказать" || it.startsWith("заказать такси") || it == "подтвердить заказ" }) checkoutVisible = true
+    if (keys.any(DropdownCommand::blockingText)) checkoutVisible = true
     if (eligible(node) && node.isClickable) {
      val labels = labelsFor(node)
      if (labels != null) {
       rows += Row(AccessibilityNodeInfo.obtain(node), labels)
-      return
      }
     }
     for (i in 0 until node.childCount) {
@@ -331,22 +557,78 @@ class PhoneAccessibilityService : AccessibilityService() {
    walk(tree, 0)
    return !incomplete && !checkoutVisible
   }
-  fun matched(rows: List<Row>): Row? =
-   TaxiAddressMatch.uniqueRow(query, rows.map(Row::labels))?.let(rows::get)
+  fun matched(rows: List<Row>): Row? {
+   val ordered = rows.mapNotNull { row ->
+    val bounds = android.graphics.Rect().also(row.node::getBoundsInScreen)
+    if (bounds.isEmpty) null else row to bounds
+   }.sortedWith(compareBy({ it.second.top }, { it.second.left }))
+   val index = TaxiAddressMatch.firstExactRow(query, ordered.map { it.first.labels }) ?: return null
+   val result = ordered[index]
+   if (ordered.count { it.second == result.second } != 1) return null
+   return result.first
+  }
+  fun visualRows(rows: List<Row>): List<ScreenOcr.TaxiRow> =
+   rows.mapNotNull { row ->
+    val bounds = android.graphics.Rect().also(row.node::getBoundsInScreen)
+    if (bounds.isEmpty) null else ScreenOcr.TaxiRow(bounds, row.labels)
+   }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
   val rows = mutableListOf<Row>()
   val freshRows = mutableListOf<Row>()
   try {
-   if (!collect(root, rows)) return null to null
-   val row = matched(rows) ?: return null to null
-   if (previous != row.labels) return row.labels to null
+   if (!isCurrent() || DropdownCommand.blockedPackage(pkg) || !collect(root, rows)) return null to null
+   val row = matched(rows)
+   if (row == null) {
+    if (onVisual == null || android.os.Build.VERSION.SDK_INT < 34 || pkg != "ru.yandex.taxi") return null to null
+    val projection = visualRows(rows)
+    // Only try OCR for blank collection items in an already verified address picker,
+    // alongside address-labelled rows. OCR never creates a tappable coordinate.
+    if (projection.size !in 2..8 || projection.none { it.labels.isEmpty() } ||
+     projection.none { it.labels.any(TaxiAddressMatch::isAddressLabel) }) return null to null
+    val windowId = root.windowId
+    var visualDone = false
+    val current = { !visualDone && isCurrent() }
+    fun finishVisual(result: Boolean?) {
+     if (visualDone) return
+     visualDone = true
+     onVisual(result)
+    }
+    // Capture helpers may suppress an expired callback. Always unblock the caller.
+    val remaining = visualDeadline?.minus(android.os.SystemClock.elapsedRealtime()) ?: 3200L
+    handler.postDelayed({ finishVisual(null) }, remaining.coerceIn(0, 3200))
+    handler.post {
+     if (!current()) { finishVisual(null); return@post }
+     ScreenOcr.findTaxiRow(this, pkg, windowId, query, projection, current) { bounds ->
+      if (bounds == null || !current()) { finishVisual(null); return@findTaxiRow }
+      val currentRoot = rootInActiveWindow
+      val liveRows = mutableListOf<Row>()
+      try {
+       if (currentRoot == null || currentRoot.packageName?.toString() != pkg || currentRoot.windowId != windowId ||
+        !collect(currentRoot, liveRows) || visualRows(liveRows) != projection) {
+        finishVisual(null)
+        return@findTaxiRow
+       }
+       val exact = liveRows.singleOrNull { android.graphics.Rect().also(it.node::getBoundsInScreen) == bounds }
+       val node = exact?.node
+       if (node == null || !node.refresh() || !current() || labelsFor(node) != exact.labels ||
+        android.graphics.Rect().also(node::getBoundsInScreen) != bounds) finishVisual(null)
+       else finishVisual(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+      } finally { liveRows.forEach { it.node.recycle() }; currentRoot?.recycle() }
+     }
+    }
+    return visualSuggestionPending to null
+   }
+   val bounds = android.graphics.Rect().also(row.node::getBoundsInScreen)
+   val fingerprint = row.labels + bounds.flattenToString()
+   if (previous != fingerprint) return fingerprint to null
    val current = rootInActiveWindow
    try {
     if (current == null || current.packageName?.toString() != pkg || current.windowId != root.windowId ||
      !collect(current, freshRows)) return null to null
     val fresh = matched(freshRows) ?: return null to null
     if (fresh.node != row.node || fresh.labels != row.labels ||
-     !fresh.node.refresh() || labelsFor(fresh.node) != row.labels) return null to null
-    return row.labels to fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+     !fresh.node.refresh() || labelsFor(fresh.node) != row.labels ||
+     android.graphics.Rect().also(fresh.node::getBoundsInScreen) != bounds || !isCurrent()) return null to null
+    return fingerprint to fresh.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
    } finally { current?.recycle() }
   } finally { rows.forEach { it.node.recycle() }; freshRows.forEach { it.node.recycle() } }
  }

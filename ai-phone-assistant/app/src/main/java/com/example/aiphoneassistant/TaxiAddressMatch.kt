@@ -47,7 +47,7 @@ internal object TaxiAddressMatch {
   }
   val m = address.matchEntire(if (prefixed != null) rest else rawFirst) ?: return null
   val street = street(m.groupValues[1])
-  if (street.isBlank() || street.length > 100) return null
+  if (street.none(Char::isLetter) || street.length > 100) return null
   val suffix = m.groupValues[3]
   if (housePart.containsMatchIn(suffix.replace(',', ' '))) return null
   val doors = entrance.findAll(suffix).toList()
@@ -65,7 +65,7 @@ internal object TaxiAddressMatch {
  private fun rowAddress(labels: List<String>, targetCity: String?): Address? {
   val lines = labels.flatMap(String::lines).map(::clean).filter(String::isNotBlank).distinct()
   if (lines.any { housePart.containsMatchIn(it.replace(',', ' ')) }) return null
-  val parsed = lines.filterNot { bareEntrance.matches(it) }.mapNotNull(::parse).distinct()
+  val parsed = lines.filterNot { bareEntrance.matches(it) || distance.matches(it) }.mapNotNull(::parse).distinct()
   val identities = parsed.map { it.street to it.house }.distinct()
   if (identities.size != 1) return null
   val types = parsed.mapNotNull(Address::streetType).distinct()
@@ -91,12 +91,33 @@ internal object TaxiAddressMatch {
    (target.streetType == null || target.streetType == other.streetType)
  }
 
+ /** Rows are supplied in visible order. Do not select among known different cities. */
+ fun firstExactRow(query: String, rows: List<List<String>>): Int? {
+  val target = parse(query) ?: return null
+  val options = compatibleRows(target, rows)
+  if (target.city == null && options.mapNotNull { it.second.city }.distinct().size > 1) return null
+  if (target.streetType == null && options.mapNotNull { it.second.streetType }.distinct().size > 1) return null
+  return options.firstOrNull()?.first
+ }
+
+ fun isAddressCommand(label: String): Boolean {
+  val value = parse(label) ?: return false
+  return value.streetType != null || label.contains(',') ||
+   Regex("""[а-я](?:ская|ской|скую)\b""", RegexOption.IGNORE_CASE).containsMatchIn(label)
+ }
+
  fun uniqueRow(query: String, rows: List<List<String>>): Int? {
   val target = parse(query) ?: return null
-  return rows.withIndex().filter { (_, labels) ->
-   val candidate = rowAddress(labels, target.city) ?: return@filter false
-   candidate.street == target.street && candidate.house == target.house &&
-    candidate.entrance == target.entrance && (target.streetType == null || candidate.streetType == target.streetType) && (target.city == null || candidate.city == target.city)
-  }.singleOrNull()?.index
+  return compatibleRows(target, rows).singleOrNull()?.first
  }
+
+ private fun compatibleRows(target: Address, rows: List<List<String>>): List<Pair<Int, Address>> =
+  rows.mapIndexedNotNull { index, labels ->
+   val candidate = rowAddress(labels, target.city) ?: return@mapIndexedNotNull null
+   if (candidate.street != target.street || candidate.house != target.house ||
+    candidate.entrance != target.entrance ||
+    (target.streetType != null && target.streetType != candidate.streetType) ||
+    (target.city != null && target.city != candidate.city)) null
+   else index to candidate
+  }
 }

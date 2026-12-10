@@ -7,13 +7,19 @@ internal data class VpnCommand(val enable: Boolean, val app: String? = null)
 internal data class VpnCandidate(val packageName: String, val label: String)
 
 internal object VpnCommands {
+ // Google Play and the vendor's direct Android APK use different official package names.
+ val happPackages = setOf("com.happproxy", "su.happ.proxyutility")
+
+ fun happAction(packageName: String, enable: Boolean): String? =
+  if (packageName !in happPackages) null else if (enable) "happ://connect" else "happ://disconnect"
+
  private val stem = """(?:впн|в\s*п\s*н|vpn|v\s*p\s*n)"""
  private val on = setOf("включи", "включить", "запусти", "запустить", "подключи", "подключить", "активируй")
  private val off = setOf("выключи", "выключить", "отключи", "отключить", "останови", "остановить", "отсоедини", "разорви", "деактивируй")
  private val toggles = on + off
- private val aliases = mapOf("хапп" to "happ", "хап" to "happ", "хаб" to "happ", "хаппа" to "happ")
+ private val aliases = mapOf("хапп" to "happ", "хап" to "happ", "хаб" to "happ", "хаппа" to "happ", "хэп" to "happ", "hap" to "happ")
  // Anchored: a composite or hypothetical request is not an instruction to flip a switch.
- private val command = Regex("""^([\p{L}]+)\s+(?:(?:соединение|подключение)\s+)?$stem(?:[\s-]+(?:в\s+приложении\s+|через\s+)?(.+))?$""")
+ private val command = Regex("""^([\p{L}]+)\s+(?:(?:соединение|подключение)\s+)?$stem(?:[\s-]+(?:в(?:\s+приложении)?\s+|через\s+)?(.+))?$""")
  private val reversed = Regex("""^$stem\s+([\p{L}]+)$""")
  private val compound = Regex("""(?:^|\s)(?:и|потом|затем|без|если|но|или|не|после|перед|чтобы)(?:\s|$)""")
  private val positiveLabels = setOf("подключить", "подключиться", "включить впн", "включить vpn", "подключить впн", "подключить vpn",
@@ -56,7 +62,8 @@ internal object VpnCommands {
   val wanted = aliases[input] ?: input
   return candidates.filter {
    val name = key(it.label)
-   wanted == name || wanted == key(it.packageName) || name.removeSuffix(" vpn") == wanted
+   wanted == name || wanted == key(it.packageName) || name.removeSuffix(" vpn") == wanted ||
+    (wanted == "happ" && it.packageName in happPackages)
   }
  }
 

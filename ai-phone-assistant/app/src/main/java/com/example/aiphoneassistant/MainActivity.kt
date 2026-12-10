@@ -230,6 +230,18 @@ class MainActivity : Activity() {
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
   if (runDeviceCommand(text)) return
+  when (val special = actions.specialAppLaunch(text)) {
+   PhoneActions.SpecialAppLaunch.Unhandled -> Unit
+   is PhoneActions.SpecialAppLaunch.Open -> {
+    try { actions.executeVoice(special.plan) { message -> result.text = message } }
+    catch (error: Exception) { result.text = "Не удалось открыть приложение. ${error.message.orEmpty()}" }
+    return
+   }
+   is PhoneActions.SpecialAppLaunch.Message -> {
+    result.text = special.text
+    return
+   }
+  }
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
    val named = ScreenCommand.namedMap(text)
@@ -252,7 +264,10 @@ class MainActivity : Activity() {
   aiBusy = true
   result.text = "DeepSeek обрабатывает команду…"
   thread {
-   val proposal = runCatching { actions.rememberedLaunch(text) ?: DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog()) }
+   val proposal = runCatching {
+    val plan = actions.rememberedLaunch(text) ?: DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog())
+    actions.validateSpecialAppTarget(text, plan)
+   }
    runOnUiThread {
     if (isFinishing || isDestroyed || request != requestId) return@runOnUiThread
     aiBusy = false
@@ -299,10 +314,13 @@ class MainActivity : Activity() {
 
  private fun runDeviceCommand(raw: String): Boolean {
   val vpnRequest = VpnCommands.parse(raw) ?: vpn.followUp(raw)
-  val closeRequest = if (vpnRequest == null) AppCloseCommand.parse(raw) else null
-  val readRequest = vpnRequest == null && closeRequest == null && ScreenReadRequest.matches(raw)
+  val settingsRequest = if (vpnRequest == null) SystemSettingsCommand.parse(raw) else null
+  val closeRequest = if (vpnRequest == null && settingsRequest == null) AppCloseCommand.parse(raw) else null
+  val readRequest = vpnRequest == null && settingsRequest == null && closeRequest == null && ScreenReadRequest.matches(raw)
+  val dropdownRequest = vpnRequest == null && settingsRequest == null && closeRequest == null && !readRequest &&
+   DropdownCommand.isFirstUtterance(raw)
   if (vpnRequest == null) vpn.cancel()
-  if (vpnRequest == null && closeRequest == null && !readRequest) return false
+  if (vpnRequest == null && settingsRequest == null && closeRequest == null && !readRequest && !dropdownRequest) return false
   if (DialogueService.instance != null) {
    result.text = "Произнеси эту команду в активном голосовом диалоге или сначала останови его."
    return true
@@ -322,7 +340,15 @@ class MainActivity : Activity() {
      result.text = "Проверяю VPN…"
      vpn.run(vpnRequest, current, ::complete)
     }
+    settingsRequest != null -> SystemSettingsAccess.open(this, settingsRequest, current, ::complete)
     closeRequest != null -> AppClose.execute(this, closeRequest, isCurrent = current, callback = ::complete)
+    dropdownRequest -> {
+     val service = PhoneAccessibilityService.instance
+     val app = service?.foregroundPackage()
+     if (service == null || app == null || app == packageName)
+      complete("Открой выпадающий список в нужном приложении и скажи «Выбери первый вариант» в голосовом диалоге.")
+     else service.clickAfterLaunch(app, "первый вариант", ::complete, isCurrent = current)
+    }
     else -> {
      val service = PhoneAccessibilityService.instance
      if (service == null) complete("Включи доступ к управлению экраном.")

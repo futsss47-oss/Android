@@ -3,13 +3,19 @@ package com.example.aiphoneassistant
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
 import java.util.concurrent.Executors
 
 internal object ScreenOcr {
  private val background = Executors.newSingleThreadExecutor()
+ private val verifiedAddressApps = setOf(
+  "ru.yandex.taxi", "ru.yandex.yandexmaps", "ru.dublgis.dgismobile", "com.google.android.apps.maps"
+ )
 
  fun read(service: PhoneAccessibilityService, isCurrent: () -> Boolean, done: (String) -> Unit) {
   val snapshot = VisibleScreen.snapshot(service)
@@ -65,7 +71,76 @@ internal object ScreenOcr {
   } catch (_: Exception) { if (isCurrent()) failed() }
  }
 
- private fun recognize(context: Context, image: Bitmap): String {
+ data class TaxiRow(val bounds: Rect, val labels: List<String> = emptyList())
+
+ /** Returns the identity (bounds) of an existing verified suggestion, never a touch point. */
+ fun findTaxiRow(service: PhoneAccessibilityService, packageName: String, windowId: Int, query: String,
+  rows: List<TaxiRow>, isCurrent: () -> Boolean, done: (Rect?) -> Unit) {
+  if (!isCurrent()) return
+  if (packageName !in verifiedAddressApps || Build.VERSION.SDK_INT < 34 || rows.size !in 1..8) {
+   done(null); return
+  }
+  val snapshot = VisibleScreen.snapshot(service)
+  if (snapshot == null || snapshot.pkg != packageName || snapshot.windowId != windowId || snapshot.bounds.isEmpty ||
+   rows.any { it.bounds.isEmpty || !snapshot.bounds.contains(it.bounds) }) { done(null); return }
+  val copies = rows.map { TaxiRow(Rect(it.bounds),it.labels.toList()) }
+  val union = Rect(copies.first().bounds)
+  copies.drop(1).forEach { union.union(it.bounds) }
+  if (union.width().toLong() * union.height() > 2_000_000L) { done(null); return }
+  val current = { isCurrent() && VisibleScreen.isSameForeground(service,snapshot) }
+  fun scan(reply: (Rect?) -> Unit) = capture(service,windowId,isCurrent,
+   work = { image ->
+    if (image.width != snapshot.bounds.width() || image.height != snapshot.bounds.height()) null
+    else {
+     val cut = Bitmap.createBitmap(image,union.left-snapshot.bounds.left,union.top-snapshot.bounds.top,
+      union.width(),union.height())
+     try {
+      val geometry = copies.map { TaxiOcrGeometry.Row(
+       TaxiOcrGeometry.Box(it.bounds.left,it.bounds.top,it.bounds.right,it.bounds.bottom),it.labels) }
+      val words = recognizeWords(service,cut,union.left,union.top)
+      TaxiOcrGeometry.select(query,geometry,words)?.let { copies[it].bounds }
+     } finally { if (cut !== image) cut.recycle() }
+    }
+   },failed = { reply(null) },done = { reply(if (current()) it else null) })
+  scan { first ->
+   if (first == null) done(null)
+   else Handler(Looper.getMainLooper()).postDelayed({
+    if (isCurrent()) {
+     if (!current() || VisibleScreen.snapshot(service) != snapshot) done(null)
+     else scan { second ->
+      if (second == first && current() && VisibleScreen.snapshot(service) == snapshot) done(Rect(first))
+      else done(null)
+     }
+    }
+   },420)
+  }
+ }
+
+ private fun recognizeWords(context: Context,image: Bitmap,offsetX: Int,offsetY: Int): List<TaxiOcrGeometry.Word> =
+  withTess(context,image) { tess ->
+   tess.getUTF8Text() // Populate the result iterator.
+   val iterator = tess.getResultIterator() ?: return@withTess emptyList()
+   val level = TessBaseAPI.PageIteratorLevel.RIL_WORD
+   try {
+    val words = mutableListOf<TaxiOcrGeometry.Word>()
+    iterator.begin()
+    do {
+     if (words.size >= 192) return@withTess emptyList()
+     val value = iterator.getUTF8Text(level)?.trim().orEmpty()
+     if (value.isBlank()) continue
+     val box = iterator.getBoundingRect(level) ?: return@withTess emptyList()
+     if (box.isEmpty || value.length > 100) return@withTess emptyList()
+     words += TaxiOcrGeometry.Word(TaxiOcrGeometry.Box(box.left+offsetX,box.top+offsetY,
+      box.right+offsetX,box.bottom+offsetY),value,iterator.confidence(level))
+    } while (iterator.next(level))
+    words
+   } finally { iterator.delete() }
+  }
+
+ private fun recognize(context: Context, image: Bitmap): String =
+  withTess(context,image) { it.getUTF8Text().orEmpty().trim().take(650) }
+
+ private inline fun <T> withTess(context: Context, image: Bitmap, block: (TessBaseAPI) -> T): T {
   val root = File(context.filesDir, "screen-ocr-v1")
   val data = File(root, "tessdata/rus.traineddata")
   if (!data.isFile) {
@@ -79,7 +154,7 @@ internal object ScreenOcr {
    check(tess.init(root.absolutePath, "rus"))
    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
    tess.setImage(image)
-   tess.getUTF8Text().orEmpty().trim().take(650)
+   block(tess)
   } finally { tess.recycle() }
  }
 }

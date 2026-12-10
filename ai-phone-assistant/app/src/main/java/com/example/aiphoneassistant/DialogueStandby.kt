@@ -47,6 +47,14 @@ internal class DialogueStandby(private val idleTimeoutMs: Long = 5_000) {
  companion object {
   private val wakeWords = setOf("дипсик", "дип сик", "дипсек", "дип сек", "deepseek", "deep seek")
   private val nonWord = Regex("[^\\p{L}\\p{N}]+")
+  // Spoken replies should not wake the assistant through its own speaker.
+  // Keep the on-screen response unchanged.
+  private val nameInSpeech = Regex(
+   """(?<![\p{L}\p{N}])(?:дип[^\p{L}\p{N}]*(?:сик|сек)|deep[^\p{L}\p{N}]*seek)(?![\p{L}\p{N}])""",
+   RegexOption.IGNORE_CASE
+  )
+  fun withoutSpokenWakeWord(text: String): String = nameInSpeech.replace(text, "модель")
+
   fun isWakeWord(text: String): Boolean =
    text.lowercase(Locale.ROOT).replace(nonWord, " ").trim() in wakeWords
  }

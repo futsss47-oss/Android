@@ -63,8 +63,83 @@ class PhoneActions(private val context: Context) {
   return VoiceCatalog(apps, if (priority == null) null else 0)
  }
 
+ internal sealed interface SpecialAppLaunch {
+  data object Unhandled : SpecialAppLaunch
+  data class Open(val plan: VoicePlan) : SpecialAppLaunch
+  data class Message(val text: String) : SpecialAppLaunch
+ }
+
+ private fun specialAppDecision(name: String, apps: List<InstalledApp>) =
+  HappAppIdentity.decide(name, memory.get(MemoryKind.APPS, name), apps.map { it.component.packageName }.toSet())
+
+ private fun canonicalApp(apps: List<InstalledApp>, pkg: String): InstalledApp? {
+  val matches = apps.filter { it.component.packageName == pkg }
+  if (matches.size <= 1) return matches.firstOrNull()
+  val primary = packageManager.getLaunchIntentForPackage(pkg)?.component
+  return matches.firstOrNull { it.component == primary } ?: matches.first()
+ }
+
+ private fun specialAppResult(name: String, alternatives: List<String> = emptyList()): SpecialAppLaunch {
+  if (HappAppIdentity.kind(name) == HappAppIdentity.NameKind.OTHER) return SpecialAppLaunch.Unhandled
+  val apps = installedApps()
+  val decision = specialAppDecision(name, apps)
+  fun open(pkg: String): SpecialAppLaunch {
+   val app = canonicalApp(apps, pkg) ?: return SpecialAppLaunch.Message("Приложение больше недоступно для запуска.")
+   return SpecialAppLaunch.Open(VoicePlan("open_app", app, "", "", ""))
+  }
+  return when (decision) {
+   is HappAppIdentity.Decision.Open -> open(decision.packageName)
+   HappAppIdentity.Decision.MissingHapp -> SpecialAppLaunch.Message("Нужный Happ не найден среди установленных приложений. Другой Хаб не открываю.")
+   HappAppIdentity.Decision.MissingGamingHub -> SpecialAppLaunch.Message("Samsung Gaming Hub не найден среди установленных приложений.")
+   HappAppIdentity.Decision.ClarifyHappEdition ->
+    SpecialAppLaunch.Message("Установлены две версии Happ. Скажи «открой Хапп из Гугл Плей» или «открой Хапп с Гитхаба».")
+   HappAppIdentity.Decision.ClarifyHub -> {
+    val heardHapp = alternatives.mapNotNull(ScreenCommand::launchTarget).any {
+     HappAppIdentity.kind(it) in setOf(HappAppIdentity.NameKind.HAPP, HappAppIdentity.NameKind.HAPP_PLAY, HappAppIdentity.NameKind.HAPP_GITHUB)
+    }
+    val message = if (heardHapp) "Распознавание предложило «Хаб» и «Хапп». Если нужен Happ, скажи «открой Хапп»."
+     else "Уточни: «открой Хапп» для Happ или «открой Гейминг Хаб» для Samsung Gaming Hub."
+    SpecialAppLaunch.Message(message)
+   }
+   HappAppIdentity.Decision.Unhandled -> SpecialAppLaunch.Unhandled
+  }
+ }
+
+ /** Strict checks are local; ambiguous aliases are never sent to the generic model resolver. */
+ internal fun specialAppLaunch(text: String, alternatives: List<String> = emptyList()): SpecialAppLaunch =
+  ScreenCommand.launchTarget(text)?.let { specialAppResult(it, alternatives) } ?: SpecialAppLaunch.Unhandled
+
+ private val compoundAction = Regex(
+  """(?:\s*[,;]\s*|\s+(?:и|затем|потом)\s+)(?:(?:и|затем|потом)\s+)?(?:открой|нажми|выбери|включи|выключи|отключи|подключи|введи|покажи|перейди)(?=\s|$)""",
+  RegexOption.IGNORE_CASE
+ )
+
+ /** For compound screen requests the model may choose actions, but not a conflicting app identity. */
+ internal fun validateSpecialAppTarget(text: String, plan: VoicePlan): VoicePlan {
+  val direct = ScreenCommand.launchTarget(text)
+  val name = runCatching { ScreenCommand.parse(text, allowCurrent = true)?.app }
+   .getOrNull()?.takeIf(String::isNotBlank)
+   ?: direct?.takeIf { HappAppIdentity.kind(it) != HappAppIdentity.NameKind.OTHER }
+   ?: direct?.split(compoundAction, limit = 2)?.firstOrNull()?.trim()
+   ?: return plan
+  val result = specialAppResult(name)
+  if (plan.action == "reply") return plan
+  if (result is SpecialAppLaunch.Message) throw IllegalArgumentException(result.text)
+  if (result is SpecialAppLaunch.Open)
+   require(result.plan.app?.component?.packageName == plan.app?.component?.packageName &&
+    plan.action in setOf("open_app", "click", "fill", "sequence")) {
+    "В команде названо другое приложение. Ничего не открываю."
+   }
+  return plan
+ }
+
  internal fun rememberedLaunch(text: String): VoicePlan? {
   val alias = ScreenCommand.launchTarget(text) ?: return null
+  when (val result = specialAppResult(alias)) {
+   is SpecialAppLaunch.Open -> return result.plan
+   is SpecialAppLaunch.Message -> return null
+   SpecialAppLaunch.Unhandled -> Unit
+  }
   val component = memory.get(MemoryKind.APPS, alias) ?: return null
   val installed = installedApps().singleOrNull { it.component.flattenToString() == component }
    ?: return null
@@ -210,9 +285,8 @@ class PhoneActions(private val context: Context) {
  }
 
  internal fun spokenAppCandidates(name: String): List<InstalledApp> {
-  if (spokenKey(name) !in setOf("хапп", "хап", "хаппа", "хаб")) return emptyList()
-  val known = installedApps().filter { spokenKey(it.label) in setOf("happ", "hub", "хапп", "хаб") }
-  return (appMatches(name) + known).distinctBy { it.component.packageName }
+  val strict = specialAppResult(name) as? SpecialAppLaunch.Open ?: return emptyList()
+  return listOfNotNull(strict.plan.app)
  }
 
  internal fun appLabel(component: String): String =
@@ -224,6 +298,11 @@ class PhoneActions(private val context: Context) {
 
  internal fun appMatches(name: String): List<InstalledApp> {
   val apps = installedApps()
+  when (val decision = specialAppDecision(name, apps)) {
+   is HappAppIdentity.Decision.Open -> return listOfNotNull(canonicalApp(apps, decision.packageName))
+   HappAppIdentity.Decision.Unhandled -> Unit
+   else -> return emptyList()
+  }
   val original = spokenKey(name)
   val key = when (original) {
    "сверхурочных" -> "сверхурочные"
@@ -249,6 +328,14 @@ class PhoneActions(private val context: Context) {
  }
 
  internal fun openApp(name: String): Boolean {
+  when (val special = specialAppResult(name)) {
+   is SpecialAppLaunch.Message -> throw IllegalArgumentException(special.text)
+   is SpecialAppLaunch.Open -> {
+    launchApp(requireNotNull(special.plan.app))
+    return true
+   }
+   SpecialAppLaunch.Unhandled -> Unit
+  }
   val matches = appMatches(name)
   if (matches.size > 1) {
    val activity = context as? android.app.Activity
