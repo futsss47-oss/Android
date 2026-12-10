@@ -12,6 +12,8 @@ import android.widget.TextView
 import android.text.Editable
 import android.text.TextWatcher
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 
 /** A separate test APK with deterministic state markers, never shipped in the assistant. */
 class ReplayFixtureActivity : Activity() {
@@ -31,7 +33,9 @@ class ReplayFixtureActivity : Activity() {
   surface.addView(result)
   fun report(value: String) {
    result.text = "RESULT=$value"
-   File(filesDir, "replay-result.txt").writeText("$mode:$value")
+   val file = FileOutputStream(File(filesDir, "replay-result.txt"))
+   try { file.write("$mode:$value".toByteArray(StandardCharsets.UTF_8)) }
+   finally { file.close() }
   }
   fun button(label: String, key: String) {
    surface.addView(Button(this).apply { text = label; setOnClickListener { report(key) } })
@@ -56,7 +60,8 @@ class ReplayFixtureActivity : Activity() {
      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     }
     val first = when (mode) { "blocked_first" -> "Отправить"; "blank_first" -> ""; else -> "Озон" }
-    for ((i, label) in listOf(first, "Wildberries").withIndex()) {
+    for (i in 0..1) {
+     val label = if (i == 0) first else "Wildberries"
      popup.addView(RadioButton(this).apply {
       text = label
       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
