@@ -203,6 +203,9 @@ internal object PlannedShopIdentity {
   """^(?:(?:дипсик|помощник)[,:]?\s+)?(?:найди|поищи)\s+.+?\s+(?:в|на)\s+(.+)$""", RegexOption.IGNORE_CASE
  )
 
+ fun explicitlyTargets(command: String, packageName: String?): Boolean =
+  packageName != null && explicitPackage(command) == packageName
+
  fun explicitPackage(command: String): String? {
   val namedButtonApp = runCatching { ScreenCommand.parse(command, allowCurrent = true)?.app }.getOrNull()
   val namedLaunch = ScreenCommand.launchTarget(command)?.split(nextAction, limit = 2)?.firstOrNull()

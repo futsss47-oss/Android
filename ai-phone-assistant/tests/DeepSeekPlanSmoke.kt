@@ -46,5 +46,11 @@ fun main() {
  check(DeepSeekClient.decodePlan(JSONObject(click), "Нажми Поиск", catalog.copy(current = 2)).app == ozon)
  check(runCatching { DeepSeekClient.decodePlan(JSONObject(click), "Нажми Поиск", catalog.copy(current = 3)) }.isFailure)
  check(parse(click, "Нажми Поиск в Озоне").app == ozon)
- println("27 Android plan checks: VPN, drafts, named-shop identity, dictated value and foreground")
+ val shopSearch = "Найди чай на Wildberries"
+ val draftOnly = "Введи в заметку Wildberries"
+ check(PlannedShopIdentity.explicitlyTargets(shopSearch, wb.component.packageName))
+ check(!PlannedShopIdentity.explicitlyTargets(shopSearch, ozon.component.packageName))
+ check(!PlannedShopIdentity.explicitlyTargets(draftOnly, wb.component.packageName))
+ check(parse("""{"protocol":2,"action":"click","app_id":3,"target":"Поиск"}""", shopSearch).app == wb)
+ println("31 Android plan checks: VPN, drafts, named-shop identity, dictated value and foreground")
 }

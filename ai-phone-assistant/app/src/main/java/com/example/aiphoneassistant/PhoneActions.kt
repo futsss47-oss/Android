@@ -169,6 +169,8 @@ class PhoneActions(private val context: Context) {
    return plan.copy(screenGuard = VoiceScreenGuard(origin, null))
   if (plan.action !in setOf("click", "fill", "sequence")) return plan
   val selected = plan.app?.component?.packageName
+  // Reuse the decoder's strict shop identity rules for explicit search phrasing ("найди ... на Wildberries").
+  if (PlannedShopIdentity.explicitlyTargets(text, selected)) return plan
   val explicitName = screen?.app?.takeIf(String::isNotBlank)
    ?: ScreenCommand.launchTarget(text)?.split(compoundAction, limit = 2)?.firstOrNull()?.trim()
   val namedPackages = explicitName?.let { name ->
