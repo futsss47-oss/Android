@@ -94,3 +94,17 @@ internal object VpnCommands {
   }
  }
 }
+
+/** Local snapshot of choices already presented to the user, not a new provider search. */
+internal data class VpnChoiceOffer(val enable: Boolean, val choices: List<VpnCandidate>, val scope: VoiceTurnScope) {
+ fun resolve(raw: String, now: Long): VpnCommand? {
+  if (now >= scope.until) return null
+  val input = raw.trim().replace(Regex("""^(?:включи|подключи|выключи|отключи|выбери|через)\s+""", RegexOption.IGNORE_CASE), "")
+  val index = VpnCommands.numberedChoice(raw)
+  val item = if (index != null) choices.getOrNull(index - 1) else VpnCommands.targetMatches(input, choices).singleOrNull()
+  return item?.let { VpnCommand(enable, it.packageName) }
+ }
+
+ fun resolveVoice(raw: String, spokenOn: VoiceScreenWindow?, live: VoiceScreenWindow?, now: Long): VpnCommand? =
+  if (scope.allows(spokenOn, live, now)) resolve(raw, now) else null
+}

@@ -41,6 +41,11 @@ internal class DialogueRequest {
 object DeepSeekClient {
  internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
   catalog: VoiceCatalog, cancellation: DialogueRequest? = null, alternatives: List<String> = emptyList()): VoicePlan {
+  return decodePlan(request(base, token, planInput(command, history, catalog, alternatives), cancellation), command, catalog)
+ }
+
+ internal fun planInput(command: String, history: List<DialogueTurn>, catalog: VoiceCatalog,
+  alternatives: List<String> = emptyList()): JSONObject {
   require(command.length in 1..500) { "Команда должна содержать не больше 500 символов." }
   val apps = JSONArray()
   catalog.apps.forEachIndexed { i, app ->
@@ -52,12 +57,14 @@ object DeepSeekClient {
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
    .put("vpn_control", true).put("draft_sequences", true).put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   if (alternatives.isNotEmpty()) input.put("alternatives", JSONArray(alternatives.take(2).map { it.take(500) }))
-  return decodePlan(request(base, token, input, cancellation), command, catalog)
+  return input
  }
 
  internal fun decodePlan(obj: JSONObject, command: String, catalog: VoiceCatalog): VoicePlan {
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
+  if (ScreenCommand.isDictationOnly(command) && action !in setOf("reply", "fill", "telegram_draft"))
+   return VoicePlan("reply", null, "", "", "В этой команде запрошен ввод текста. Другие действия не выполняю.")
   require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence","vpn_enable","vpn_disable"))
   val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
    ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))

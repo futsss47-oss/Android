@@ -39,6 +39,14 @@ internal object HappAppIdentity {
    else -> NameKind.OTHER
   }
 
+ /** Never choose one installed app from conflicting plausible voice alternatives. */
+ fun conflictingAlternatives(names: List<String>, installed: Set<String>): Boolean {
+  val alternatives = names.map(::kind).toSet()
+  return GAMING_HUB in installed && installed.any { it in happPackages } &&
+   NameKind.GAMING_HUB in alternatives &&
+   alternatives.any { it == NameKind.HAPP || it == NameKind.HAPP_PLAY || it == NameKind.HAPP_GITHUB }
+ }
+
  /** Accept a saved alias only if it points to an official package. Stale activity classes can be rediscovered. */
  fun decide(name: String, savedComponent: String?, installedPackages: Set<String>): Decision {
   val saved = savedComponent?.takeIf { it.substringAfter('/', "").isNotBlank() }

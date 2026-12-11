@@ -8,6 +8,7 @@ import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -69,10 +70,35 @@ public final class ReplayFixtureActivity extends Activity {
             case "fill":
             case "fill_truncated":
             case "fill_rollback":
-                EditText search = new EditText(this);
+            case "fill_deferred":
+            case "fill_deferred_manual":
+            case "fill_deferred_equal":
+            case "fill_unverified":
+                final boolean deferred = mode.startsWith("fill_deferred");
+                final boolean unknown = mode.equals("fill_unverified");
+                final String manual = mode.equals("fill_deferred_manual") ? "мой черновик" :
+                 mode.equals("fill_deferred_equal") ? "Вологодская 11" : null;
+                EditText search = new EditText(this) {
+                    private int attempts;
+                    @Override public boolean performAccessibilityAction(int action, Bundle args) {
+                        if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                            attempts++;
+                            if (unknown || manual != null) { report("attempted:" + attempts); return false; }
+                            if (deferred && attempts > 1) { report("repeated:" + attempts); return false; }
+                        }
+                        return super.performAccessibilityAction(action, args);
+                    }
+                };
                 search.setHint("Поиск");
                 search.setSingleLine();
                 search.setShowSoftInputOnFocus(false);
+                if (deferred) {
+                    search.setEnabled(false);
+                    search.postDelayed(() -> {
+                        search.setEnabled(true);
+                        if (manual != null) search.setText(manual);
+                    }, 7300);
+                }
                 if (mode.equals("fill_truncated")) search.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
                 final boolean rollback = mode.equals("fill_rollback");
                 search.addTextChangedListener(new TextWatcher() {

@@ -46,6 +46,9 @@ internal data class ScreenCommand(val app: String, val label: String) {
   }
 
   private fun withoutCourtesy(raw: String): String = raw.trim().replaceFirst(courtesy, "").trim()
+  fun isDictationOnly(raw: String): Boolean =
+   Regex("""^(?:введи|введите|впиши|впишите|набери|наберите|напиши|напишите|заполни|заполните|продиктуй)\s+""",
+    RegexOption.IGNORE_CASE).containsMatchIn(withoutCourtesy(raw))
   fun taxiAddress(raw: String): String? = taxi.matchEntire(withoutCourtesy(raw))
    ?.groupValues?.get(1)?.trim()?.trimEnd('.', '!', '?')?.take(180)
   fun launchTarget(raw: String): String? = launcher.matchEntire(withoutCourtesy(raw))?.groupValues?.get(1)?.let(::clean)

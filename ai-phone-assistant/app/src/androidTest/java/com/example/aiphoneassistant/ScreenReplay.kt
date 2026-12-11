@@ -107,7 +107,7 @@ internal object ScreenReplay {
   fun dispatch(response: String, command: String, changeScreen: Boolean): String {
    launch("unique")
    val original = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
-   val catalog = actions.voiceCatalog(original)
+   val catalog = actions.voiceCatalog(original, command)
    val fixtureId = catalog.apps.indexOfFirst { it.component.packageName == fixture }
    check(fixtureId >= 0) { "Replay fixture launcher is not visible to the production catalog" }
    if (changeScreen) {
@@ -145,6 +145,56 @@ internal object ScreenReplay {
   check(waitFor { hasFixtureForeground() && marker() == "unique:primary" })
   outcomes += "explicit_target_click"
   report("explicit_target_click")
+
+  val focus = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
+  val fixtureApp = actions.voiceCatalog(focus, "введи Вологодская 11 в поле Поиск").apps.single { it.component.packageName == fixture }
+  val initial = VoicePlan("sequence", fixtureApp, "", "", "", listOf(
+   VoiceStep("open_app", "", ""), VoiceStep("fill", "Поиск", "Вологодская 11")))
+  var reply = ""
+  fun verifyDeferred(mode: String, wanted: String, reported: String, outcome: String) {
+   launch(mode)
+   val original = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
+   val stopped = CountDownLatch(1)
+   var checkpoint: VoicePlan? = null
+   test.runOnMainSync {
+    actions.executeVoice(initial, onDraftDeferred = { remaining, _ -> checkpoint = remaining }) {
+     reply = it
+     stopped.countDown()
+    }
+   }
+   check(stopped.await(10, TimeUnit.SECONDS) && reply.contains("Продолжи") && marker() == "$mode:none") {
+    "Draft was not deferred without a write: '${marker()}', '$reply'"
+   }
+   val remaining = checkNotNull(checkpoint)
+   check(remaining.action == "fill" && remaining.steps.isEmpty() && remaining.screenGuard?.origin == original)
+   check(PhoneAccessibilityService.instance?.hasDraftAnchor(original, "Поиск") == true)
+   SystemClock.sleep(1700)
+   val resumed = CountDownLatch(1)
+   test.runOnMainSync {
+    actions.executeVoice(remaining, onlyWriteDraft = true) { reply = it; resumed.countDown() }
+   }
+   check(resumed.await(10, TimeUnit.SECONDS) && reply.startsWith(reported) &&
+    waitFor { marker() == "$mode:$wanted" }) { "Wrong remaining-write result: '${marker()}', '$reply'" }
+   outcomes += outcome
+   report(outcome)
+  }
+  verifyDeferred("fill_deferred", "Вологодская 11", "Ввёл текст", "defer_then_one_write")
+  verifyDeferred("fill_deferred_manual", "мой черновик", "В поле уже есть другой текст", "resume_preserves_manual_draft")
+  verifyDeferred("fill_deferred_equal", "Вологодская 11", "Этот текст уже введён", "resume_same_text_no_write")
+
+  launch("fill_unverified")
+  val uncertain = CountDownLatch(1)
+  var savedUnverified = false
+  test.runOnMainSync {
+   actions.executeVoice(initial.copy(action = "fill", target = "Поиск", value = "Вологодская 11", steps = emptyList()),
+    onDraftDeferred = { _, _ -> savedUnverified = true }) { reply = it; uncertain.countDown() }
+  }
+  check(uncertain.await(9, TimeUnit.SECONDS) && reply.startsWith("Не смог подтвердить") && !savedUnverified &&
+   waitFor { marker() == "fill_unverified:attempted:1" }) {
+   "An unverified Android ACK was retried, resumed or reported as success: '${marker()}', '$reply'"
+  }
+  outcomes += "unverified_ack_not_resumable"
+  report("unverified_ack_not_resumable")
   return outcomes.joinToString(", ")
  }
 }

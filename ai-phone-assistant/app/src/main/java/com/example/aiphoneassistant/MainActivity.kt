@@ -269,10 +269,12 @@ class MainActivity : Activity() {
   val token = prefs.getString("token", "").orEmpty()
   aiBusy = true
   result.text = "DeepSeek обрабатывает команду…"
+  val commandWindow = PhoneAccessibilityService.instance?.foregroundWindow()
   thread {
    val proposal = runCatching {
-    val plan = actions.rememberedLaunch(text) ?: DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog())
-    actions.validateSpecialAppTarget(text, plan)
+    val plan = actions.rememberedLaunch(text) ?:
+     DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog(commandWindow, text))
+    actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(text, plan), commandWindow)
    }
    runOnUiThread {
     if (isFinishing || isDestroyed || request != requestId) return@runOnUiThread

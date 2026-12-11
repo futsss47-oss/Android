@@ -22,8 +22,7 @@ internal class VpnController(context: Context) {
  private val handler = Handler(Looper.getMainLooper())
  private val prefs = ctx.getSharedPreferences("local_vpn_usage", Context.MODE_PRIVATE)
  private var generation = 0
- private var pending: Pair<Boolean, List<VpnCandidate>>? = null
- private var pendingDeadline = 0L
+ private var pending: VpnChoiceOffer? = null
  private var ownObservedConnection: Pair<Network, String>? = null
 
  fun cancel() {
@@ -33,15 +32,19 @@ internal class VpnController(context: Context) {
  }
 
  fun followUp(raw: String): VpnCommand? {
-  val (enable, choices) = pending ?: return null
-  if (SystemClock.uptimeMillis() > pendingDeadline) {
-   pending = null
-   return null
-  }
-  val input = raw.trim().replace(Regex("""^(?:включи|подключи|выключи|отключи|выбери|через)\s+""", RegexOption.IGNORE_CASE), "")
-  val index = VpnCommands.numberedChoice(raw)
-  val item = if (index != null) choices.getOrNull(index - 1) else VpnCommands.targetMatches(input, choices).singleOrNull()
-  return item?.let { VpnCommand(enable, it.packageName) }
+  val offer = pending ?: return null
+  val now = SystemClock.uptimeMillis()
+  val result = offer.resolve(raw, now)
+  if (result != null || now >= offer.scope.until) pending = null
+  return result
+ }
+
+ fun voiceFollowUp(raw: String, spokenOn: VoiceScreenWindow?, nowVisible: VoiceScreenWindow?): VpnCommand? {
+  val offer = pending ?: return null
+  val now = SystemClock.uptimeMillis()
+  val result = offer.resolveVoice(raw, spokenOn, nowVisible, now)
+  if (result != null || !offer.scope.allows(spokenOn, nowVisible, now)) pending = null
+  return result
  }
 
  @Suppress("DEPRECATION")
@@ -123,8 +126,8 @@ internal class VpnController(context: Context) {
   if (target == null) {
    if (candidates.isNotEmpty()) {
     val choices = candidates.take(6)
-    pending = command.enable to choices
-    pendingDeadline = SystemClock.uptimeMillis() + 60_000
+    pending = VpnChoiceOffer(command.enable, choices,
+     VoiceTurnScope(service?.foregroundWindow(), SystemClock.uptimeMillis() + 60_000))
     val verb = if (command.enable) "включить" else "отключить"
     val why = if (command.enable) "" else "Android не показал, какое приложение держит VPN. "
     reply(why + "Какой VPN $verb? " + choices.mapIndexed { index, app -> "${index + 1}. ${app.label}" }.joinToString("; ") +

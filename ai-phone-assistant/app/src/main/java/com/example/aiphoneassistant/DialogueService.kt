@@ -119,8 +119,13 @@ class DialogueService : Service() {
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
- private var mapChoice: Pair<String, List<PhoneActions.InstalledApp>>? = null
- private var appChoice: Pair<String, List<PhoneActions.InstalledApp>>? = null
+ private data class SpokenChoice(val query: String?, val apps: List<PhoneActions.InstalledApp>, val scope: VoiceTurnScope)
+ private data class SpokenAddress(val plan: VoicePlan, val scope: VoiceTurnScope)
+ private var mapChoice: SpokenChoice? = null
+ private var appChoice: SpokenChoice? = null
+ private var recentAddress: SpokenAddress? = null
+ private data class DeferredDraft(val remaining: VoicePlan, val scope: VoiceTurnScope)
+ private val deferredDraft = VoiceOneShot<DeferredDraft>()
  internal var pendingPlan: VoicePlan? = null
   private set
  private var active = false
@@ -310,10 +315,13 @@ class DialogueService : Service() {
    if (first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
    return
   }
+  // Bind context before the optional, asynchronous native speech decode.
+  val commandWindow = if (first != null && standby.phase != DialogueStandby.Phase.STANDBY && !controlWord(first))
+   PhoneAccessibilityService.instance?.foregroundWindow() else null
   val engine = giga
   if (pcm == null || engine?.ready != true || first == null ||
    standby.phase == DialogueStandby.Phase.STANDBY || controlWord(first)) {
-   handleRecognized(vosk, null, false)
+   handleRecognized(vosk, null, false, commandWindow)
    return
   }
   refinementInFlight = true
@@ -323,7 +331,7 @@ class DialogueService : Service() {
    if (!active || !refinementInFlight || session != sessionGeneration || captureGeneration != recognitionGeneration) return
    refinementInFlight = false
    armStandby()
-   handleRecognized(vosk, text, true)
+   handleRecognized(vosk, text, true, commandWindow)
   }
   val timeout = Runnable {
    if (active && refinementInFlight && session == sessionGeneration && captureGeneration == recognitionGeneration) {
@@ -340,7 +348,8 @@ class DialogueService : Service() {
   }
  }
 
- private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean) {
+ private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean,
+  commandWindow: VoiceScreenWindow?) {
   if (!active || busy) return
   val first = vosk.firstOrNull()
   val text = gigaText ?: first
@@ -378,13 +387,71 @@ class DialogueService : Service() {
   suspendStandby()
   pauseCapture()
   val actions = PhoneActions(this)
-  val vpnRequest = vpn.followUp(text)
+  val askedMaps = mapChoice.also { mapChoice = null }
+  val askedApps = appChoice.also { appChoice = null }
+  val lastAddress = recentAddress.also { recentAddress = null }
+  val interrupted = deferredDraft.take()
+  fun actualWindow() = PhoneAccessibilityService.instance?.foregroundWindow()
+  fun live(scope: VoiceTurnScope) = scope.allows(commandWindow, actualWindow(), SystemClock.uptimeMillis())
+  fun openChoiceScope() = VoiceTurnScope(actualWindow(), SystemClock.uptimeMillis() + VoiceTurnScope.TTL)
+  if (VoiceFollowUp.continuation(text)) {
+   vpn.cancel()
+   val plan = interrupted?.remaining
+   val service = PhoneAccessibilityService.instance
+   if (interrupted == null || plan == null || service == null || !live(interrupted.scope) ||
+    !service.hasDraftAnchor(interrupted.scope.window, plan.target)) {
+    respond(text, "Нет доступного незавершённого ввода на этом экране. Повтори команду.")
+   } else {
+    pendingText = text
+    executePlan(actions, plan, continueDraft = true)
+   }
+   return
+  }
+  if (VoiceFollowUp.isCorrectionIntent(text)) {
+   vpn.cancel()
+   if (lastAddress == null || !live(lastAddress.scope)) {
+    respond(text, "Нет открытого недавнего маршрута для поправки. Назови приложение и адрес целиком.")
+    return
+   }
+   val previous = lastAddress.plan
+   val corrected = when (val correction = VoiceFollowUp.addressChange(text)) {
+    is VoiceFollowUp.AddressChange.House -> VoiceFollowUp.editHouse(previous.value, correction.value)?.let { previous.copy(value = it) }
+    VoiceFollowUp.AddressChange.ToYandexGo -> if (previous.action == "route" && previous.target.isBlank())
+     actions.explicitYandexGo()?.let { VoicePlan("taxi", it, "", previous.value, "") }
+    else null
+    null -> null
+   }
+   if (corrected == null) {
+    respond(text, "Не получилось однозначно перенести поправку. Назови приложение и адрес целиком.")
+   } else {
+    // This path only prepares a map route or fills the destination; it never places an order.
+    propose(text, corrected, trustedAddress = true)
+   }
+   return
+  }
+  val option = VoiceFollowUp.ordinal(text)
+  val pendingChoice = askedMaps ?: askedApps
+  if (pendingChoice != null && (option != null || pendingChoice.apps.any { spokenKey(it.label) == spokenKey(text) })) {
+   vpn.cancel()
+   val named = pendingChoice.apps.singleOrNull { spokenKey(it.label) == spokenKey(text) }
+   val selected = if (option == null) named else pendingChoice.apps.getOrNull(option)
+   if (live(pendingChoice.scope) && selected != null && actions.stillInstalled(selected)) {
+    val plan = pendingChoice.query?.let { actions.mapSearchPlan(selected, it) }
+     ?: VoicePlan("open_app", selected, "", "", "")
+    propose(text, plan)
+   } else respond(text, "Этот список уже недоступен. Повтори исходную команду, чтобы я предложил варианты заново.")
+   return
+  }
+  val vpnRequest = vpn.voiceFollowUp(text, commandWindow, actualWindow())
   if (vpnRequest != null) {
-   appChoice = null
-   mapChoice = null
    runDeviceCommand("Проверяю VPN…") { current, done ->
     vpn.run(vpnRequest, current, done)
    }
+   return
+  }
+  if (option != null && !DropdownCommand.isFirstUtterance(text)) {
+   vpn.cancel()
+   respond(text, "Сейчас нет актуального списка вариантов. Повтори исходную команду.")
    return
   }
   val settingsRequest = SystemSettingsCommand.parse(text)
@@ -437,26 +504,6 @@ class DialogueService : Service() {
    }
    return
   }
-  val pendingMap = mapChoice
-  mapChoice = null
-  if (pendingMap != null) {
-   val (query, maps) = pendingMap
-   val requested = ScreenCommand.namedMap(text)
-   val index = when (spokenKey(text)) {
-    "первое", "первый", "первые", "первый вариант", "один" -> 0
-    "второе", "второй", "вторые", "второй вариант", "два" -> 1
-    "третье", "третий", "третий вариант", "три" -> 2
-    else -> -1
-   }
-   val selected = if (requested != null) maps.singleOrNull { it.component.packageName == requested }
-    else maps.getOrNull(index)
-   if (selected != null) { propose(text, actions.mapSearchPlan(selected, query)); return }
-   if (requested != null || index >= 0) {
-    mapChoice = pendingMap
-    speak("Выбери одно из перечисленных приложений карт.")
-    return
-   }
-  }
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
    val named = ScreenCommand.namedMap(text)
@@ -465,27 +512,12 @@ class DialogueService : Service() {
     0 -> speak("Указанное приложение карт не установлено.")
     1 -> propose(text, actions.mapSearchPlan(maps.single(), mapQuery))
     else -> {
-     mapChoice = mapQuery to maps
+     mapChoice = SpokenChoice(mapQuery, maps, openChoiceScope())
      val options = maps.mapIndexed { index, app -> "${index + 1}: ${app.label}" }.joinToString(", ")
      speak("Где искать «$mapQuery»? $options.")
     }
    }
    return
-  }
-  val choice = appChoice
-  appChoice = null
-  if (choice != null) {
-   val (alias, options) = choice
-   val selected = options.singleOrNull { spokenKey(it.label) == spokenKey(text) } ?: when (spokenKey(text)) {
-    "первое", "первый", "первый вариант" -> options.firstOrNull()
-    "второе", "второй", "второй вариант" -> options.getOrNull(1)
-    else -> null
-   }
-   if (selected != null) {
-    AssistantMemory(this).save(MemoryKind.APPS, alias, selected.component.flattenToString())
-    propose(text, VoicePlan("open_app", selected, "", "", ""))
-    return
-   }
   }
   val previousQuestion = history.lastOrNull()?.takeIf { it.role == "assistant" }?.content
   val previousRequest = history.getOrNull(history.lastIndex - 1)?.takeIf { it.role == "user" }?.content
@@ -518,19 +550,28 @@ class DialogueService : Service() {
     propose(text, VoicePlan("open_app", exact, "", "", ""))
     return
    }
-   if (candidates.size > 1) {
-    appChoice = alias to candidates.take(2)
-    respond(text, "Открыть первое — ${candidates[0].label} или второе — ${candidates[1].label}?")
+   val ambiguous = actions.exactVoiceAppChoices(alias).take(3)
+   if (ambiguous.size > 1) {
+    appChoice = SpokenChoice(null, ambiguous, openChoiceScope())
+    val options = ambiguous.mapIndexed { index, app ->
+     val source = when {
+      app.component.packageName.startsWith("com.samsung.") -> "Samsung"
+      app.component.packageName.startsWith("com.google.") -> "Google"
+      else -> app.component.packageName
+     }
+     "${index + 1}: ${app.label} ($source)"
+    }.joinToString(", ")
+    respond(text, "Какое приложение открыть? $options.")
     return
    }
   }
   if (DropdownCommand.isFirstUtterance(text)) {
    val service = PhoneAccessibilityService.instance
-   val application = service?.foregroundPackage()
-   if (service == null || application == null || application == packageName) {
+   val application = commandWindow?.packageName
+   if (service == null || application == null || application == packageName || service.foregroundWindow() != commandWindow) {
     speak("Открой выпадающий список в нужном приложении и скажи «Выбери первый вариант».")
    } else runDeviceCommand("Смотрю выпадающий список…") { current, done ->
-    service.clickAfterLaunch(application, "первый вариант", done, isCurrent = current)
+    service.clickAfterLaunch(application, "первый вариант", done, isCurrent = current, requiredWindow = commandWindow)
    }
    return
   }
@@ -539,13 +580,12 @@ class DialogueService : Service() {
   val url = prefs.getString("url", "").orEmpty()
   val token = prefs.getString("token", "").orEmpty()
   val context = history.toList()
-  val commandWindow = PhoneAccessibilityService.instance?.foregroundWindow()
   val request = DialogueRequest()
   activeRequest = request
   main.postDelayed(requestDeadline, 30_000)
   thread(name = "dialogue-request") {
    val result = runCatching {
-    val catalog = actions.voiceCatalog(commandWindow)
+    val catalog = actions.voiceCatalog(commandWindow, resolved ?: text, if (resolved == null) recognized.drop(1) else emptyList())
     val plan = DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
      alternatives = if (resolved == null) recognized.drop(1) else emptyList())
     actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(resolved ?: text, plan), commandWindow)
@@ -585,7 +625,7 @@ class DialogueService : Service() {
   catch (_: Exception) { complete("Android не разрешил выполнить команду.") }
  }
 
- private fun propose(text: String, plan: VoicePlan) {
+ private fun propose(text: String, plan: VoicePlan, trustedAddress: Boolean = false) {
   pendingText = text
   when (plan.action) {
    "vpn_enable", "vpn_disable", "vpn_legacy" -> {
@@ -605,7 +645,7 @@ class DialogueService : Service() {
    }
    else -> {
     if (PhoneAccessibilityService.instance != null) {
-     executePlan(PhoneActions(this), plan)
+     executePlan(PhoneActions(this), plan, trustedAddress)
     } else {
      pendingPlan = plan
      update("Выполняю команду DeepSeek…")
@@ -618,7 +658,7 @@ class DialogueService : Service() {
  internal fun takePlan(): VoicePlan? = pendingPlan.also { pendingPlan = null }
  internal fun takeAction(): AiAction? = pending.also { pending = null }
 
- internal fun executePlan(actions: PhoneActions, plan: VoicePlan) {
+ internal fun executePlan(actions: PhoneActions, plan: VoicePlan, trustedAddress: Boolean = false, continueDraft: Boolean = false) {
   if (!active) return
   val generation = ++actionGeneration
   val text = pendingText
@@ -636,12 +676,22 @@ class DialogueService : Service() {
    if (!active || generation != actionGeneration) return
    actionGeneration++
    main.removeCallbacks(deadline)
+   if (plan.action in setOf("route", "taxi") && (trustedAddress || VoiceFollowUp.addressInCommand(text, plan.value))) {
+    val window = PhoneAccessibilityService.instance?.foregroundWindow()
+    val expectedPackage = plan.app?.component?.packageName ?: "ru.yandex.taxi"
+    if (window?.packageName == expectedPackage)
+     recentAddress = SpokenAddress(plan, VoiceTurnScope(window, SystemClock.uptimeMillis() + VoiceTurnScope.TTL))
+   }
    respond(text, message)
   }
   main.postDelayed(deadline, 12_000)
   try {
    if (plan.action == "shanghai_hotels") complete(actions.openShanghaiHotels())
-   else actions.executeVoice(plan, { active && generation == actionGeneration }, ::complete)
+   else actions.executeVoice(plan, { active && generation == actionGeneration },
+    onDraftDeferred = if (continueDraft) null else { remaining, window ->
+     if (active && generation == actionGeneration)
+      deferredDraft.offer(DeferredDraft(remaining, VoiceTurnScope(window, SystemClock.uptimeMillis() + VoiceTurnScope.TTL)))
+    }, onlyWriteDraft = continueDraft, callback = ::complete)
   }
   catch (error: Exception) { complete("Не удалось выполнить. ${error.message.orEmpty()}") }
  }
@@ -748,6 +798,8 @@ class DialogueService : Service() {
   waitingForSpeech = null
   appChoice = null
   mapChoice = null
+  recentAddress = null
+  deferredDraft.clear()
   actionGeneration++
   recognitionGeneration++
   refinementInFlight = false

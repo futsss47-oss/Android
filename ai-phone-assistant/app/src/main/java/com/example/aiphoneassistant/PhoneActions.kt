@@ -52,16 +52,47 @@ class PhoneActions(private val context: Context) {
   }.distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
  }
 
- internal fun voiceCatalog(origin: VoiceScreenWindow? = PhoneAccessibilityService.instance?.foregroundWindow()): VoiceCatalog {
-  val current = origin?.packageName
+ internal fun voiceCatalog(origin: VoiceScreenWindow?, command: String, alternatives: List<String> = emptyList()): VoiceCatalog {
   val installed = installedApps().filter { it.component.packageName != context.packageName &&
    it.label.isNotBlank() && !it.component.packageName.contains("permissioncontroller") &&
-   it.component.packageName != "com.android.settings" }.distinctBy { it.component.packageName }
-  // Send labels and temporary numeric IDs only. Keep package names and any screen content local.
-  val priority = installed.firstOrNull { it.component.packageName == current }
-  val vpnApps = installed.filter { it.component.packageName in VpnCommands.happPackages }
-  val apps = (listOfNotNull(priority) + vpnApps + installed).distinctBy { it.component.packageName }.take(200)
-  return VoiceCatalog(apps, if (priority == null) null else 0)
+   it.component.packageName != "com.android.settings" }
+  if (ScreenCommand.isDictationOnly(command))
+   return VoiceAppShortlist.create(installed, origin?.packageName, emptyList(), emptyMap())
+  val scores = mutableMapOf<String, Int>()
+  fun rank(packageName: String, score: Int) { scores[packageName] = maxOf(scores[packageName] ?: 0, score) }
+  val utterances = (listOf(command) + alternatives).distinct().take(3).mapIndexed { index, text ->
+   val penalty = index * 7
+   val names = listOfNotNull(
+    runCatching { ScreenCommand.parse(text, allowCurrent = true)?.app }.getOrNull(),
+    ScreenCommand.launchTarget(text)?.split(compoundAction, limit = 2)?.firstOrNull()?.trim()
+   ).filter(String::isNotBlank).toSet()
+   for (name in names) {
+    val alias = memory.get(MemoryKind.APPS, name)?.substringBefore('/')
+    if (alias != null && HappAppIdentity.kind(name) == HappAppIdentity.NameKind.OTHER) rank(alias, 124 - penalty)
+    commonNames[ScreenCommand.key(name)]?.let { rank(it, 112 - penalty) }
+    for (app in installed) if (app.component.packageName.equals(name, ignoreCase = true))
+     rank(app.component.packageName, 123 - penalty)
+    when (HappAppIdentity.kind(name)) {
+     HappAppIdentity.NameKind.HAPP -> VpnCommands.happPackages.forEach { rank(it, 119 - penalty) }
+     HappAppIdentity.NameKind.HAPP_PLAY -> rank(HappAppIdentity.HAPP_PLAY, 119 - penalty)
+     HappAppIdentity.NameKind.HAPP_GITHUB -> rank(HappAppIdentity.HAPP_GITHUB, 119 - penalty)
+     HappAppIdentity.NameKind.GAMING_HUB -> rank(HappAppIdentity.GAMING_HUB, 119 - penalty)
+     else -> Unit
+    }
+   }
+   PlannedShopIdentity.explicitPackage(text)?.let { rank(it, 120 - penalty) }
+   ScreenCommand.namedMap(text)?.let { rank(it, 120 - penalty) }
+   val key = ScreenCommand.key(text)
+   if (ScreenCommand.taxiAddress(text) != null || " $key ".contains(" такси ")) {
+    runCatching { taxiApp(installed).component.packageName }.getOrNull()?.let { rank(it, 100 - penalty) }
+   }
+   val genericMaps = names.any { ScreenCommand.key(it) in setOf("карты", "карту", "навигатор", "navigation", "maps") }
+   if (genericMaps || " $key ".contains(" маршрут ")) installed.filter { ScreenCommand.isMapPackage(it.component.packageName) }
+    .forEach { rank(it.component.packageName, 38 - penalty) }
+   if (VpnCommands.parse(text) != null) VpnCommands.happPackages.forEach { rank(it, 100 - penalty) }
+   VoiceAppShortlist.Utterance(text, names)
+  }
+  return VoiceAppShortlist.create(installed, origin?.packageName, utterances, scores)
  }
 
  internal sealed interface SpecialAppLaunch {
@@ -107,8 +138,14 @@ class PhoneActions(private val context: Context) {
  }
 
  /** Strict checks are local; ambiguous aliases are never sent to the generic model resolver. */
- internal fun specialAppLaunch(text: String, alternatives: List<String> = emptyList()): SpecialAppLaunch =
-  ScreenCommand.launchTarget(text)?.let { specialAppResult(it, alternatives) } ?: SpecialAppLaunch.Unhandled
+ internal fun specialAppLaunch(text: String, alternatives: List<String> = emptyList()): SpecialAppLaunch {
+  val name = ScreenCommand.launchTarget(text) ?: return SpecialAppLaunch.Unhandled
+  val alternativeNames = alternatives.mapNotNull(ScreenCommand::launchTarget)
+  if (alternativeNames.isNotEmpty() && HappAppIdentity.conflictingAlternatives(listOf(name) + alternativeNames,
+   installedApps().map { it.component.packageName }.toSet()))
+   return SpecialAppLaunch.Message("Распознавание предложило Happ и Gaming Hub. Назови нужное приложение ещё раз.")
+  return specialAppResult(name, alternatives)
+ }
 
  private val compoundAction = Regex(
   """(?:\s*[,;]\s*|\s+(?:и|затем|потом)\s+)(?:(?:и|затем|потом)\s+)?(?:открой|нажми|выбери|включи|выключи|отключи|подключи|введи|покажи|перейди)(?=\s|$)""",
@@ -182,8 +219,11 @@ class PhoneActions(private val context: Context) {
   return plan.copy(screenGuard = VoiceScreenGuard(origin, selected))
  }
 
- internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true }, callback: (String) -> Unit) {
+ internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true },
+  onDraftDeferred: ((VoicePlan, VoiceScreenWindow) -> Unit)? = null, onlyWriteDraft: Boolean = false,
+  callback: (String) -> Unit) {
   if (!isCurrent()) return
+  require(!onlyWriteDraft || plan.action == "fill") { "Продолжение допускает только оставшийся ввод." }
   val accessibility = PhoneAccessibilityService.instance
   val guard = plan.screenGuard
   if (guard != null && !guard.allows(accessibility?.foregroundWindow())) {
@@ -200,6 +240,11 @@ class PhoneActions(private val context: Context) {
    else if (!service.isForeground(app.component.packageName)) PhoneActions(service).launchApp(app)
    return service
   }
+  fun checkpoint(app: InstalledApp, target: String, value: String): ((VoiceScreenWindow) -> Unit)? =
+   onDraftDeferred?.let { record -> { window ->
+    val remaining = VoicePlan("fill", app, target, value, "", screenGuard = VoiceScreenGuard(window, app.component.packageName))
+    record(remaining, window)
+   } }
   when (plan.action) {
    "sequence" -> {
     val app = requireNotNull(selected)
@@ -225,7 +270,8 @@ class PhoneActions(private val context: Context) {
         val service = if (index == 1 && plan.steps[0].action == "open_app") startScreen(app)
          else requireService(accessibility)
         service.fillAfterLaunch(pkg, listOf(step.target), step.value, callback, isCurrent = isCurrent,
-         requiredWindow = guard?.origin?.takeIf { index == 1 && plan.steps[0].action == "open_app" })
+         requiredWindow = guard?.origin?.takeIf { index == 1 && plan.steps[0].action == "open_app" },
+         onDraftDeferred = checkpoint(app, step.target, step.value))
        }
        "map_search" -> {
         require(guard == null) { "Назови приложение карт, чтобы открыть поиск." }
@@ -272,7 +318,7 @@ class PhoneActions(private val context: Context) {
     val app = requireNotNull(selected)
     require(ScreenCommand.isDraftField(plan.target)) { "Это поле нужно заполнить вручную." }
     startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback, isCurrent = isCurrent,
-     requiredWindow = guard?.origin)
+     requiredWindow = guard?.origin, onDraftDeferred = checkpoint(app, plan.target, plan.value), onlyWriteDraft = onlyWriteDraft)
    }
    "taxi" -> {
     val app = selected ?: taxiApp()
@@ -329,6 +375,14 @@ class PhoneActions(private val context: Context) {
   val strict = specialAppResult(name) as? SpecialAppLaunch.Open ?: return emptyList()
   return listOfNotNull(strict.plan.app)
  }
+
+ internal fun exactVoiceAppChoices(name: String): List<InstalledApp> =
+  installedApps().filter { ScreenCommand.key(it.label) == ScreenCommand.key(name) }
+   .distinctBy { it.component.packageName }.sortedBy { it.component.packageName }
+
+ internal fun stillInstalled(app: InstalledApp): Boolean = installedApps().any { it.component == app.component }
+
+ internal fun explicitYandexGo(): InstalledApp? = canonicalApp(installedApps(), "ru.yandex.taxi")
 
  internal fun appLabel(component: String): String =
   installedApps().firstOrNull { it.component.flattenToString() == component }?.label ?: component.substringBefore('/')
@@ -418,11 +472,10 @@ class PhoneActions(private val context: Context) {
   service.clickAfterLaunch(targetPackage, command.label, callback)
  }
 
- private fun taxiApp(): InstalledApp {
+ private fun taxiApp(apps: List<InstalledApp> = installedApps()): InstalledApp {
   val selected = listOf("такси", "яндекс такси", "яндекс го", "yandex go")
    .firstNotNullOfOrNull { memory.get(MemoryKind.APPS, it) }
    ?: memory.entries(MemoryKind.APPS).filterKeys { "такси" in it.split(' ') }.values.distinct().singleOrNull()
-  val apps = installedApps()
   val taxi = if (selected != null) apps.singleOrNull { it.component.flattenToString() == selected }
    else apps.filter { it.component.packageName == "ru.yandex.taxi" }.distinctBy { it.component.packageName }.singleOrNull()
   return requireNotNull(taxi) { "В «Память → Приложения» сохрани нужное приложение под именем «такси»." }
