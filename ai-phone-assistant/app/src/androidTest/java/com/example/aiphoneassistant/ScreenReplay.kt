@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -90,6 +91,49 @@ internal object ScreenReplay {
   check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "fill:Вологодская 11" }) { "Draft was not entered: ${marker()}" }
   outcomes += "fill"
   report("fill")
+  val actions = PhoneActions(test.targetContext)
+  val settings = "com.android.settings"
+  fun dispatch(response: String, command: String, changeScreen: Boolean): String {
+   launch("unique")
+   val original = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
+   val catalog = actions.voiceCatalog(original)
+   val fixtureId = catalog.apps.indexOfFirst { it.component.packageName == fixture }
+   check(fixtureId >= 0) { "Replay fixture launcher is not visible to the production catalog" }
+   if (changeScreen) {
+    onShell("am start -W -a android.settings.SETTINGS")
+    check(waitFor { PhoneAccessibilityService.instance?.isForeground(settings) == true }) {
+     "Android Settings did not become the visible screen"
+    }
+   }
+   val decoded = DeepSeekClient.decodePlan(JSONObject(response.replace("FIXTURE", fixtureId.toString())), command, catalog)
+   val plan = actions.bindVoiceToScreen(command, decoded, original)
+   val finished = CountDownLatch(1)
+   var reply = ""
+   test.runOnMainSync { actions.executeVoice(plan) { reply = it; finished.countDown() } }
+   check(finished.await(9, TimeUnit.SECONDS)) { "Voice dispatch did not complete for $command" }
+   return reply
+  }
+  val proposedClick = """{"protocol":2,"action":"click","app_id":FIXTURE,"target":"Поиск"}"""
+  check(dispatch(proposedClick, "Нажми Поиск", changeScreen = true) == VoiceScreenGuard.CHANGED)
+  check(PhoneAccessibilityService.instance?.isForeground(settings) == true && marker() == "unique:none") {
+   "A delayed contextual click pulled the fixture back or clicked its button"
+  }
+  outcomes += "late_context_click"
+  report("late_context_click")
+  for (kind in listOf("back", "scroll_down")) {
+   check(dispatch("""{"protocol":2,"action":"$kind"}""", "Действие на текущем экране", changeScreen = true) == VoiceScreenGuard.CHANGED)
+   check(PhoneAccessibilityService.instance?.isForeground(settings) == true)
+   outcomes += "late_$kind"
+   report("late_$kind")
+  }
+  check(dispatch(proposedClick, "Нажми Поиск", changeScreen = false).startsWith("Нажал"))
+  check(waitFor { marker() == "unique:primary" })
+  outcomes += "stable_context_click"
+  report("stable_context_click")
+  check(dispatch(proposedClick, "Открой Replay QA и нажми Поиск", changeScreen = true).startsWith("Нажал"))
+  check(waitFor { hasFixtureForeground() && marker() == "unique:primary" })
+  outcomes += "explicit_target_click"
+  report("explicit_target_click")
   return outcomes.joinToString(", ")
  }
 }

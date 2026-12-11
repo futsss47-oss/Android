@@ -52,8 +52,8 @@ class PhoneActions(private val context: Context) {
   }.distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
  }
 
- internal fun voiceCatalog(): VoiceCatalog {
-  val current = PhoneAccessibilityService.instance?.foregroundPackage()
+ internal fun voiceCatalog(origin: VoiceScreenWindow? = PhoneAccessibilityService.instance?.foregroundWindow()): VoiceCatalog {
+  val current = origin?.packageName
   val installed = installedApps().filter { it.component.packageName != context.packageName &&
    it.label.isNotBlank() && !it.component.packageName.contains("permissioncontroller") &&
    it.component.packageName != "com.android.settings" }.distinctBy { it.component.packageName }
@@ -160,15 +160,42 @@ class PhoneActions(private val context: Context) {
   "sequence", app, "", "", "", listOf(VoiceStep("map_search", "", value))
  )
 
+ /** Scope screen commands to the window at the start of the request, not the model's choice after HTTP. */
+ internal fun bindVoiceToScreen(text: String, plan: VoicePlan, origin: VoiceScreenWindow?): VoicePlan {
+  val screen = runCatching { ScreenCommand.parse(text, allowCurrent = true) }.getOrNull()
+  if (plan.action == "open_app" && screen?.app == "")
+   return VoicePlan("reply", null, "", "", "Назови кнопку на экране или явно попроси открыть приложение.")
+  if (plan.action in setOf("back", "home", "scroll_up", "scroll_down"))
+   return plan.copy(screenGuard = VoiceScreenGuard(origin, null))
+  if (plan.action !in setOf("click", "fill", "sequence")) return plan
+  val selected = plan.app?.component?.packageName
+  val explicitName = screen?.app?.takeIf(String::isNotBlank)
+   ?: ScreenCommand.launchTarget(text)?.split(compoundAction, limit = 2)?.firstOrNull()?.trim()
+  val namedPackages = explicitName?.let { name ->
+   PlannedShopIdentity.explicitPackage("Открой $name")?.let(::setOf)
+    ?: ScreenCommand.namedMap(name)?.let(::setOf)
+    ?: appMatches(name).map { it.component.packageName }.toSet()
+  }
+  if (selected != null && namedPackages?.size == 1 && selected in namedPackages) return plan
+  return plan.copy(screenGuard = VoiceScreenGuard(origin, selected))
+ }
+
  internal fun executeVoice(plan: VoicePlan, isCurrent: () -> Boolean = { true }, callback: (String) -> Unit) {
+  if (!isCurrent()) return
+  val accessibility = PhoneAccessibilityService.instance
+  val guard = plan.screenGuard
+  if (guard != null && !guard.allows(accessibility?.foregroundWindow())) {
+   callback(VoiceScreenGuard.CHANGED)
+   return
+  }
   val selected = plan.app
   if (selected != null) require(installedApps().any { it.component == selected.component }) {
    "Приложение «${selected.label}» больше не установлено."
   }
-  val accessibility = PhoneAccessibilityService.instance
   fun startScreen(app: InstalledApp): PhoneAccessibilityService {
    val service = requireService(accessibility)
-   if (!service.isForeground(app.component.packageName)) PhoneActions(service).launchApp(app)
+   if (guard != null) require(guard.allows(service.foregroundWindow())) { VoiceScreenGuard.CHANGED }
+   else if (!service.isForeground(app.component.packageName)) PhoneActions(service).launchApp(app)
    return service
   }
   when (plan.action) {
@@ -188,15 +215,18 @@ class PhoneActions(private val context: Context) {
          else requireService(accessibility)
         service.clickAfterLaunch(pkg, step.target, onStep = { success, message ->
          if (success) runStep(index + 1, message) else callback(message)
-        }, isCurrent = isCurrent)
+        }, isCurrent = isCurrent,
+         requiredWindow = guard?.origin?.takeIf { index == 0 || (index == 1 && plan.steps[0].action == "open_app") })
        }
        "fill" -> {
         require(index == plan.steps.lastIndex && ScreenCommand.isDraftField(step.target))
         val service = if (index == 1 && plan.steps[0].action == "open_app") startScreen(app)
          else requireService(accessibility)
-        service.fillAfterLaunch(pkg, listOf(step.target), step.value, callback, isCurrent = isCurrent)
+        service.fillAfterLaunch(pkg, listOf(step.target), step.value, callback, isCurrent = isCurrent,
+         requiredWindow = guard?.origin?.takeIf { index == 1 && plan.steps[0].action == "open_app" })
        }
        "map_search" -> {
+        require(guard == null) { "Назови приложение карт, чтобы открыть поиск." }
         val query = rememberedPlace(step.value)
         val link = when (pkg) {
          "ru.dublgis.dgismobile" -> Uri.Builder().scheme("dgis").authority("2gis.ru")
@@ -233,12 +263,14 @@ class PhoneActions(private val context: Context) {
    "click" -> {
     val app = requireNotNull(selected)
     require(ScreenCommand.isNavigationLabel(plan.target)) { "Эту кнопку нужно нажать вручную." }
-    startScreen(app).clickAfterLaunch(app.component.packageName, plan.target, callback, isCurrent = isCurrent)
+    startScreen(app).clickAfterLaunch(app.component.packageName, plan.target, callback, isCurrent = isCurrent,
+     requiredWindow = guard?.origin)
    }
    "fill" -> {
     val app = requireNotNull(selected)
     require(ScreenCommand.isDraftField(plan.target)) { "Это поле нужно заполнить вручную." }
-    startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback, isCurrent = isCurrent)
+    startScreen(app).fillAfterLaunch(app.component.packageName, listOf(plan.target), plan.value, callback, isCurrent = isCurrent,
+     requiredWindow = guard?.origin)
    }
    "taxi" -> {
     val app = selected ?: taxiApp()

@@ -539,15 +539,16 @@ class DialogueService : Service() {
   val url = prefs.getString("url", "").orEmpty()
   val token = prefs.getString("token", "").orEmpty()
   val context = history.toList()
+  val commandWindow = PhoneAccessibilityService.instance?.foregroundWindow()
   val request = DialogueRequest()
   activeRequest = request
   main.postDelayed(requestDeadline, 30_000)
   thread(name = "dialogue-request") {
    val result = runCatching {
-    val catalog = PhoneActions(this).voiceCatalog()
+    val catalog = actions.voiceCatalog(commandWindow)
     val plan = DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
      alternatives = if (resolved == null) recognized.drop(1) else emptyList())
-    actions.validateSpecialAppTarget(resolved ?: text, plan)
+    actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(resolved ?: text, plan), commandWindow)
    }
    main.post {
     if (!active || activeRequest !== request) return@post

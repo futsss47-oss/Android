@@ -21,15 +21,19 @@ class PhoneAccessibilityService : AccessibilityService() {
   pendingClick = null
  }
 
- fun foregroundPackage(): String? {
+ private fun AccessibilityNodeInfo.voiceWindow() = packageName?.toString()?.let { VoiceScreenWindow(it, windowId) }
+
+ internal fun foregroundWindow(): VoiceScreenWindow? {
   val root = rootInActiveWindow ?: return null
-  return try { root.packageName?.toString() } finally { root.recycle() }
+  return try { root.voiceWindow() } finally { root.recycle() }
  }
+
+ fun foregroundPackage(): String? = foregroundWindow()?.packageName
 
  fun isForeground(targetPackage: String): Boolean = foregroundPackage() == targetPackage
 
- fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null, onStep: ((Boolean, String) -> Unit)? = null,
-  isCurrent: () -> Boolean = { true }) {
+ internal fun clickAfterLaunch(targetPackage: String, label: String, callback: ((String) -> Unit)? = null, onStep: ((Boolean, String) -> Unit)? = null,
+  isCurrent: () -> Boolean = { true }, requiredWindow: VoiceScreenWindow? = null) {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
   val expected = ScreenCommand.key(label)
@@ -55,6 +59,11 @@ class PhoneAccessibilityService : AccessibilityService() {
    override fun run() {
     if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
+    if (requiredWindow != null && root?.voiceWindow() != requiredWindow) {
+     root?.recycle()
+     finish(VoiceScreenGuard.CHANGED)
+     return
+    }
     if (root != null) {
      try {
       val active = root.packageName?.toString()
@@ -98,7 +107,7 @@ class PhoneAccessibilityService : AccessibilityService() {
        } else when (findAndClick(root, targetPackage, expected)) {
         ClickResult.CLICKED -> { finish("Нажал «$label».", clicked = true); return }
         ClickResult.AMBIGUOUS -> { finish("Найдено несколько элементов «$label». Нажми нужный вручную."); return }
-        ClickResult.NOT_READY -> if (!dismissedOffer) {
+        ClickResult.NOT_READY -> if (requiredWindow == null && !dismissedOffer) {
          dismissedOffer = dismissOffer(root, targetPackage)
         }
        }
@@ -159,7 +168,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
  internal fun fillAfterLaunch(targetPackage: String, labels: List<String>, value: String,
   callback: (String) -> Unit, mapRoute: Boolean = false, taxi: Boolean = false,
-  isCurrent: () -> Boolean = { true }) {
+  isCurrent: () -> Boolean = { true }, requiredWindow: VoiceScreenWindow? = null) {
   if (!isCurrent()) return
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
@@ -218,6 +227,11 @@ class PhoneAccessibilityService : AccessibilityService() {
     if (pendingClick !== this) return
     if (!isCurrent()) { cancelClick(); return }
     val root = rootInActiveWindow
+    if (requiredWindow != null && root?.voiceWindow() != requiredWindow) {
+     root?.recycle()
+     finish(VoiceScreenGuard.CHANGED)
+     return
+    }
     if (root != null) {
      try {
       val pkg = root.packageName?.toString()
@@ -345,7 +359,7 @@ class PhoneAccessibilityService : AccessibilityService() {
          // The existing accessibility search can still complete when capture is unavailable.
         }
        }
-       if (!destinationFilled && !dismissedOffer && dismissOffer(root, targetPackage)) {
+       if (requiredWindow == null && !destinationFilled && !dismissedOffer && dismissOffer(root, targetPackage)) {
         dismissedOffer = true
         handler.postDelayed(this, 250)
         return

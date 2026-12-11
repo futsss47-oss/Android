@@ -217,7 +217,8 @@ internal data class VoiceCatalog(val apps: List<PhoneActions.InstalledApp>, val 
 internal data class VoiceStep(val action: String, val target: String, val value: String)
 internal data class VoicePlan(
  val action: String, val app: PhoneActions.InstalledApp?, val target: String,
- val value: String, val reply: String, val steps: List<VoiceStep> = emptyList()
+ val value: String, val reply: String, val steps: List<VoiceStep> = emptyList(),
+ val screenGuard: VoiceScreenGuard? = null
 ) {
  fun draft(): AiAction = AiAction("telegram_draft", target, value)
 }
