@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
@@ -66,14 +67,21 @@ public final class ReplayFixtureActivity extends Activity {
                 button("Поиск", "secondary");
                 break;
             case "fill":
+            case "fill_truncated":
+            case "fill_rollback":
                 EditText search = new EditText(this);
                 search.setHint("Поиск");
                 search.setSingleLine();
                 search.setShowSoftInputOnFocus(false);
+                if (mode.equals("fill_truncated")) search.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
+                final boolean rollback = mode.equals("fill_rollback");
                 search.addTextChangedListener(new TextWatcher() {
                     @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                     @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                    @Override public void afterTextChanged(Editable s) { report(s.toString()); }
+                    @Override public void afterTextChanged(Editable s) {
+                        report(s.toString());
+                        if (rollback && s.length() > 0) search.postDelayed(() -> search.setText(""), 150);
+                    }
                 });
                 surface.addView(search);
                 break;

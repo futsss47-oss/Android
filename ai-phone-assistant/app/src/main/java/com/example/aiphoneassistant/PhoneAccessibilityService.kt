@@ -15,10 +15,13 @@ class PhoneAccessibilityService : AccessibilityService() {
  override fun onDestroy() { cancelClick(); if (instance === this) instance = null; super.onDestroy() }
  private val handler = android.os.Handler(android.os.Looper.getMainLooper())
  private var pendingClick: Runnable? = null
+ private var pendingDraftField: AccessibilityNodeInfo? = null
 
  fun cancelClick() {
   pendingClick?.let { handler.removeCallbacks(it) }
   pendingClick = null
+  pendingDraftField?.recycle()
+  pendingDraftField = null
  }
 
  private fun AccessibilityNodeInfo.voiceWindow() = packageName?.toString()?.let { VoiceScreenWindow(it, windowId) }
@@ -177,6 +180,18 @@ class PhoneAccessibilityService : AccessibilityService() {
   val started = android.os.SystemClock.elapsedRealtime()
   val deadline = started + if (mapRoute || taxi) 9500 else 6000
   val isDestination = taxi || keys == destinationFields.toSet()
+  val unconfirmed = "Не смог подтвердить введённый текст. Проверь поле на экране. Ничего не отправил."
+  fun draftStillShown(root: AccessibilityNodeInfo): Boolean {
+   val field = pendingDraftField ?: return false
+   return root.packageName?.toString() == targetPackage && field.windowId == root.windowId &&
+    field.refresh() && field.packageName?.toString() == targetPackage &&
+    field.isVisibleToUser && field.isEditable && field.isEnabled && !field.isPassword &&
+    !field.isShowingHintText && field.text?.toString() == value
+  }
+  fun draftStillShown(): Boolean {
+   val root = rootInActiveWindow ?: return false
+   return try { draftStillShown(root) } finally { root.recycle() }
+  }
   fun finish(message: String) {
    cancelClick()
    if (!isCurrent()) return
@@ -196,13 +211,16 @@ class PhoneAccessibilityService : AccessibilityService() {
    var lastTaxiSuggestion: List<String>? = null
    var taxiSuggestionClickedAt: Long? = null
    var genericFilledAt: Long? = null
+   var genericCanChoose = false
    var genericFingerprint: List<String>? = null
    var addressOcrAttempted = false
    var addressOcrPending = false
    fun findAddress(root: AccessibilityNodeInfo): Boolean? {
     if (addressOcrPending) return null
     val job = this
-    val current = { pendingClick === job && isCurrent() && android.os.SystemClock.elapsedRealtime() < deadline }
+    val current = {
+     pendingClick === job && isCurrent() && android.os.SystemClock.elapsedRealtime() < deadline && draftStillShown()
+    }
     val onVisual: ((Boolean?) -> Unit)? = if (!addressOcrAttempted &&
       android.os.SystemClock.elapsedRealtime() >= started + 1300) { result ->
      addressOcrPending = false
@@ -239,15 +257,18 @@ class PhoneAccessibilityService : AccessibilityService() {
        targetSeen = true
        val draftFilledAt = genericFilledAt
        if (draftFilledAt != null) {
-        if (typedDestinationWindow != root.windowId ||
-         android.os.SystemClock.elapsedRealtime() >= draftFilledAt + 1400) {
-         finish("Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
+        if (!draftStillShown(root)) { finish(unconfirmed); return }
+        if (android.os.SystemClock.elapsedRealtime() >= draftFilledAt + 1400) {
+         finish(if (isDestination) "Ввёл адрес назначения. Проверь подсказку и подтверди поездку сам."
+          else "Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
          return
         }
+        if (!genericCanChoose) { handler.postDelayed(this, 200); return }
+        val current = { pendingClick === this && isCurrent() && draftStillShown() }
         val (fingerprint, clicked) = if (TaxiAddressMatch.isAddressCommand(value)) {
          if (countDropdowns(root, targetPackage) != 1) null to null
-         else chooseTaxiSuggestion(root, targetPackage, value, keys, genericFingerprint, requirePopup = true)
-        } else chooseFirstDropdownOption(root, targetPackage, genericFingerprint, { pendingClick === this && isCurrent() }, value)
+         else chooseTaxiSuggestion(root, targetPackage, value, keys, genericFingerprint, current, requirePopup = true)
+        } else chooseFirstDropdownOption(root, targetPackage, genericFingerprint, current, value)
         genericFingerprint = fingerprint
         if (clicked != null) {
          finish(if (clicked) "Ввёл текст и выбрал подсказку. Проверь результат. Ничего не отправил."
@@ -272,6 +293,10 @@ class PhoneAccessibilityService : AccessibilityService() {
        val alt = if (destinationOpened && taxi) destinationKeys + taxiSearchFields
         else if (destinationOpened) destinationKeys + setOf("поиск адреса", "введите адрес") else destinationKeys
        if (destinationFilled) {
+        if (taxiSuggestionClickedAt == null && !draftStillShown(root)) {
+         finish(unconfirmed)
+         return
+        }
         if (taxi && targetPackage == "ru.yandex.taxi") {
          val selectedAt = taxiSuggestionClickedAt
          if (selectedAt != null) {
@@ -323,7 +348,10 @@ class PhoneAccessibilityService : AccessibilityService() {
        } else if (value.isNotBlank()) {
         val noPreviousDropdown = !taxi && !mapRoute && !isDestination && !DropdownCommand.blockedPackage(targetPackage) &&
          countDropdowns(root, targetPackage) == 0
-        when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened, taxi)) {
+        when (setDraft(root, targetPackage, alt, value, taxi && destinationOpened, taxi) { field ->
+         pendingDraftField?.recycle()
+         pendingDraftField = AccessibilityNodeInfo.obtain(field)
+        }) {
         ClickResult.CLICKED -> {
          if (mapRoute || taxi) {
           destinationFilled = true
@@ -331,14 +359,9 @@ class PhoneAccessibilityService : AccessibilityService() {
           handler.postDelayed(this, 250)
           return
          }
-         if (noPreviousDropdown) {
-          genericFilledAt = android.os.SystemClock.elapsedRealtime()
-          typedDestinationWindow = root.windowId
-          handler.postDelayed(this, 250)
-          return
-         }
-         finish(if (isDestination) "Ввёл адрес назначения. Проверь подсказку и подтверди поездку сам."
-          else "Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
+         genericFilledAt = android.os.SystemClock.elapsedRealtime()
+         genericCanChoose = noPreviousDropdown
+         handler.postDelayed(this, 250)
          return
         }
         ClickResult.AMBIGUOUS -> { finish("Нашёл несколько подходящих полей. Выбери нужное вручную."); return }
@@ -394,7 +417,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     if (android.os.SystemClock.elapsedRealtime() < deadline) handler.postDelayed(this, 200)
     else if (taxiSuggestionClickedAt != null) finish("Нажал точную подсказку. Проверь адрес назначения в Яндекс Go. Заказ не отправлен.")
-    else if (destinationFilled) finish("Ввёл адрес. Выбери нужный вариант на экране.")
+    else if (destinationFilled || genericFilledAt != null) finish(unconfirmed)
     else if (visualDestinationWindow != null) finish("Вижу поле назначения, но Android не разрешил ввести в него адрес.")
     else finish("Не нашёл подходящее поле «${labels.first()}». Текст не введён.")
    }
@@ -675,7 +698,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   return count <= 300 && route && address && !searching
  }
 
- private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false, taxi: Boolean = false): ClickResult {
+ private fun setDraft(root: AccessibilityNodeInfo, targetPackage: String, labels: Set<String>, value: String, allowFocused: Boolean = false, taxi: Boolean = false, onAccepted: (AccessibilityNodeInfo) -> Unit): ClickResult {
   val matches = mutableListOf<AccessibilityNodeInfo>()
   var visited = 0
   var incomplete = false
@@ -714,8 +737,10 @@ class PhoneAccessibilityService : AccessibilityService() {
     val args = android.os.Bundle().apply {
      putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
     }
-    return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
-     ClickResult.CLICKED else ClickResult.NOT_READY
+    return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+     onAccepted(field)
+     ClickResult.CLICKED
+    } else ClickResult.NOT_READY
    } finally { foreground?.recycle() }
   } finally { matches.forEach { it.recycle() } }
  }

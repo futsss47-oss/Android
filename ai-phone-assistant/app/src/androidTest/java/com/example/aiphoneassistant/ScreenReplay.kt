@@ -82,15 +82,26 @@ internal object ScreenReplay {
   click("blocked_first", "первый вариант", "none", false)
   click("blank_first", "первый вариант", "none", false)
   click("wrong", "Поиск", "none", false, pkg = "org.example.foreign_fixture")
-  launch("fill")
-  val done = CountDownLatch(1)
-  test.runOnMainSync {
-   checkNotNull(PhoneAccessibilityService.instance).fillAfterLaunch(fixture, listOf("Поиск"), "Вологодская 11",
-    callback = { done.countDown() })
+  fun verifyFill(mode: String, actual: String, verified: Boolean) {
+   launch(mode)
+   val done = CountDownLatch(1)
+   var reply = ""
+   test.runOnMainSync {
+    checkNotNull(PhoneAccessibilityService.instance).fillAfterLaunch(fixture, listOf("Поиск"), "Вологодская 11",
+     callback = { reply = it; done.countDown() })
+   }
+   check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "$mode:$actual" }) {
+    "Unexpected actual text in $mode: ${marker()}"
+   }
+   check(if (verified) reply.startsWith("Ввёл текст") else reply.startsWith("Не смог подтвердить")) {
+    "Wrong success claim in $mode; actual '$actual', reply '$reply'"
+   }
+   outcomes += mode
+   report(mode)
   }
-  check(done.await(10, TimeUnit.SECONDS) && waitFor { marker() == "fill:Вологодская 11" }) { "Draft was not entered: ${marker()}" }
-  outcomes += "fill"
-  report("fill")
+  verifyFill("fill", "Вологодская 11", verified = true)
+  verifyFill("fill_truncated", "Волого", verified = false)
+  verifyFill("fill_rollback", "", verified = false)
   val actions = PhoneActions(test.targetContext)
   val settings = "com.android.settings"
   fun dispatch(response: String, command: String, changeScreen: Boolean): String {
