@@ -24,6 +24,67 @@ public final class ReplayFixtureActivity extends Activity {
     private String mode;
     private LinearLayout surface;
     private TextView result;
+    private int searchClicks;
+    private int searchWrites;
+
+    private EditText monitoredSearch() {
+        EditText field = new EditText(this) {
+            @Override public boolean performAccessibilityAction(int action, Bundle args) {
+                if (action != AccessibilityNodeInfo.ACTION_SET_TEXT) return super.performAccessibilityAction(action, args);
+                searchWrites++;
+                boolean accepted = super.performAccessibilityAction(action, args);
+                report("clicks=" + searchClicks + ";writes=" + searchWrites + ";value=" + getText().toString());
+                return accepted;
+            }
+        };
+        field.setSingleLine();
+        field.setShowSoftInputOnFocus(false);
+        field.setHint("Поиск");
+        return field;
+    }
+
+    private void searchFixture() {
+        searchClicks = 0;
+        searchWrites = 0;
+        String fixtureMode = mode;
+        View group = surface;
+        EditText old = monitoredSearch();
+        Button searchButton = new Button(this);
+        searchButton.setText("Поиск");
+        searchButton.setOnClickListener(v -> {
+            searchClicks++;
+            report("clicks=" + searchClicks + ";writes=" + searchWrites);
+            if (fixtureMode.equals("search_old")) return;
+            searchButton.postDelayed(() -> {
+                if (surface != group) return;
+                surface.removeView(old);
+                if (fixtureMode.equals("search_advert")) {
+                    TextView ad = new TextView(this);
+                    ad.setText("Спонсорский материал");
+                    surface.addView(ad);
+                }
+                EditText next = monitoredSearch();
+                surface.addView(next);
+                next.requestFocus();
+            }, fixtureMode.equals("search_late") ? 2000 : 0);
+        });
+        surface.addView(searchButton);
+        surface.addView(old);
+    }
+
+    private void controlFixture() {
+        button("Поиск", "upper");
+        TextView section = new TextView(this);
+        section.setText("Нижний раздел");
+        surface.addView(section);
+        View spacer = new View(this);
+        surface.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
+        button("Поиск", "lower");
+        if (mode.equals("controls_checkout")) button("Оплатить", "payment");
+        if (mode.equals("controls_changed")) {
+            section.postDelayed(() -> section.setText("Другой раздел"), 1800);
+        }
+    }
 
     @Override public void onCreate(Bundle state) { super.onCreate(state); render(); }
 
@@ -66,6 +127,16 @@ public final class ReplayFixtureActivity extends Activity {
             case "duplicate":
                 button("Поиск", "primary");
                 button("Поиск", "secondary");
+                break;
+            case "search_old":
+            case "search_advert":
+            case "search_late":
+                searchFixture();
+                break;
+            case "controls_fresh":
+            case "controls_changed":
+            case "controls_checkout":
+                controlFixture();
                 break;
             case "fill":
             case "fill_truncated":

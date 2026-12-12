@@ -126,6 +126,7 @@ class DialogueService : Service() {
  private var recentAddress: SpokenAddress? = null
  private data class DeferredDraft(val remaining: VoicePlan, val scope: VoiceTurnScope)
  private val deferredDraft = VoiceOneShot<DeferredDraft>()
+ private val screenButtons = VoiceOneShot<ScreenButtonOffer>()
  internal var pendingPlan: VoicePlan? = null
   private set
  private var active = false
@@ -316,12 +317,12 @@ class DialogueService : Service() {
    return
   }
   // Bind context before the optional, asynchronous native speech decode.
-  val commandWindow = if (first != null && standby.phase != DialogueStandby.Phase.STANDBY && !controlWord(first))
-   PhoneAccessibilityService.instance?.foregroundWindow() else null
+  val commandScreen = if (first != null && standby.phase != DialogueStandby.Phase.STANDBY && !controlWord(first))
+   PhoneAccessibilityService.instance?.screenStamp() else null
   val engine = giga
   if (pcm == null || engine?.ready != true || first == null ||
    standby.phase == DialogueStandby.Phase.STANDBY || controlWord(first)) {
-   handleRecognized(vosk, null, false, commandWindow)
+   handleRecognized(vosk, null, false, commandScreen)
    return
   }
   refinementInFlight = true
@@ -331,7 +332,7 @@ class DialogueService : Service() {
    if (!active || !refinementInFlight || session != sessionGeneration || captureGeneration != recognitionGeneration) return
    refinementInFlight = false
    armStandby()
-   handleRecognized(vosk, text, true, commandWindow)
+   handleRecognized(vosk, text, true, commandScreen)
   }
   val timeout = Runnable {
    if (active && refinementInFlight && session == sessionGeneration && captureGeneration == recognitionGeneration) {
@@ -349,8 +350,9 @@ class DialogueService : Service() {
  }
 
  private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean,
-  commandWindow: VoiceScreenWindow?) {
+  commandScreen: LocalScreenStamp?) {
   if (!active || busy) return
+  val commandWindow = commandScreen?.window
   val first = vosk.firstOrNull()
   val text = gigaText ?: first
   val recognized = (listOfNotNull(text) + vosk).distinct().take(3)
@@ -391,6 +393,22 @@ class DialogueService : Service() {
   val askedApps = appChoice.also { appChoice = null }
   val lastAddress = recentAddress.also { recentAddress = null }
   val interrupted = deferredDraft.take()
+  val offeredButtons = screenButtons.take()
+  val screenOrdinal = ScreenReadRequest.screenOrdinal(text)
+  if (offeredButtons != null && screenOrdinal != null) {
+   vpn.cancel()
+   val service = PhoneAccessibilityService.instance
+   if (service == null) speak("Экран недоступен. Спроси о кнопках ещё раз.")
+   else runDeviceCommand("Проверяю выбранную кнопку…") { current, done ->
+    LocalScreenReader.choose(service, offeredButtons, commandScreen, screenOrdinal, current, done)
+   }
+   return
+  }
+  if (ScreenReadRequest.isExplicitOrdinalClick(text)) {
+   vpn.cancel()
+   speak("Сначала спроси, какие кнопки есть на этом экране.")
+   return
+  }
   fun actualWindow() = PhoneAccessibilityService.instance?.foregroundWindow()
   fun live(scope: VoiceTurnScope) = scope.allows(commandWindow, actualWindow(), SystemClock.uptimeMillis())
   fun openChoiceScope() = VoiceTurnScope(actualWindow(), SystemClock.uptimeMillis() + VoiceTurnScope.TTL)
@@ -475,33 +493,10 @@ class DialogueService : Service() {
    return
   }
   vpn.cancel()
-  if (ScreenReadRequest.matches(text)) {
-   val service = PhoneAccessibilityService.instance
-   if (service == null) { speak("Включи доступ к управлению экраном."); return }
-   val generation = ++actionGeneration
-   val current = { active && generation == actionGeneration }
-   val timer = Runnable {
-    if (current()) {
-     actionGeneration++
-     speak("Чтение экрана не завершилось вовремя.")
-    }
-   }
-   update("Считываю активный экран…")
-   main.postDelayed(timer, 10_000)
-   try {
-    ScreenOcr.read(service, current) { result ->
-     if (current()) {
-      main.removeCallbacks(timer)
-      actionGeneration++
-      if (tts?.voice?.isNetworkConnectionRequired == false) speak(result)
-      else { update(result); resumeListening() }
-     }
-    }
-   } catch (_: Exception) {
-    main.removeCallbacks(timer)
-    actionGeneration++
-    speak("Android не предоставил изображение активного окна.")
-   }
+  val readMode = ScreenReadRequest.classifyFallback(text)
+  if (ScreenReadRequest.allowsRemoteClassification(text)) {
+   if (readMode != null && ScreenReadRequest.matches(text)) readScreenLocal(commandScreen, readMode)
+   else classifyScreenRead(text, commandScreen, readMode)
    return
   }
   val mapQuery = ScreenCommand.mapQuery(text)
@@ -601,6 +596,70 @@ class DialogueService : Service() {
   }
  }
 
+ /** Send only this spoken request, never app names, history, OCR or screen contents. */
+ private fun classifyScreenRead(text: String, source: LocalScreenStamp?, fallback: ScreenReadMode?) {
+  fun apply(mode: ScreenReadMode?) {
+   if (mode == null) speak("Уточни, что прочитать: например, «Прочитай экран» или «Какие кнопки на экране?»")
+   else readScreenLocal(source, mode)
+  }
+  val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
+  val url = prefs.getString("url", "").orEmpty()
+  val token = prefs.getString("token", "").orEmpty()
+  if (url.isBlank() || token.isBlank()) { apply(fallback); return }
+  val request = DialogueRequest()
+  activeRequest = request
+  update("Уточняю команду чтения экрана…")
+  val limit = Runnable {
+   if (active && activeRequest === request) {
+    cancelRequest()
+    apply(fallback)
+   }
+  }
+  main.postDelayed(limit, 4_500L)
+  thread(name = "screen-intent") {
+   val classified = runCatching {
+    DeepSeekClient.plan(url, token, text, emptyList(), VoiceCatalog(emptyList(), null), request)
+     .takeIf { it.action == "read_screen" }?.target?.let(ScreenReadMode::fromWire)
+   }.getOrNull()
+   main.post {
+    if (!active || activeRequest !== request) return@post
+    activeRequest = null
+    main.removeCallbacks(limit)
+    apply(ScreenReadRequest.restrictMode(text, classified, fallback))
+   }
+  }
+ }
+
+ private fun readScreenLocal(source: LocalScreenStamp?, mode: ScreenReadMode) {
+  val service = PhoneAccessibilityService.instance
+  if (service == null) { speak("Включи доступ к управлению экраном."); return }
+  val generation = ++actionGeneration
+  val current = { active && generation == actionGeneration }
+  val timer = Runnable {
+   if (current()) {
+    actionGeneration++
+    speak("Чтение экрана не завершилось вовремя.")
+   }
+  }
+  update("Считываю активный экран…")
+  main.postDelayed(timer, 10_000L)
+  try {
+   LocalScreenReader.read(service, source, mode, current) { result, offer ->
+    if (current()) {
+     main.removeCallbacks(timer)
+     actionGeneration++
+     if (offer != null) screenButtons.offer(offer)
+     // Do not call respond(): screen text must never enter remote conversation history.
+     speak(result, localOnly = true)
+    }
+   }
+  } catch (_: Exception) {
+   main.removeCallbacks(timer)
+   actionGeneration++
+   speak("Android не предоставил данные текущего окна.")
+  }
+ }
+
  private fun runDeviceCommand(progress: String,
   action: (isCurrent: () -> Boolean, done: (String) -> Unit) -> Unit) {
   val generation = ++actionGeneration
@@ -684,7 +743,7 @@ class DialogueService : Service() {
    }
    respond(text, message)
   }
-  main.postDelayed(deadline, 12_000)
+  main.postDelayed(deadline, if (plan.action == "sequence") 15_000L else 12_000L)
   try {
    if (plan.action == "shanghai_hotels") complete(actions.openShanghaiHotels())
    else actions.executeVoice(plan, { active && generation == actionGeneration },
@@ -708,13 +767,13 @@ class DialogueService : Service() {
   speak(reply)
  }
 
- private fun speak(message: String) {
+ private fun speak(message: String, localOnly: Boolean = false) {
   busy = true
   suspendStandby()
   pauseCapture()
   update(message)
   val engine = tts
-  if (ttsReady && engine != null) {
+  if (ttsReady && engine != null && (!localOnly || engine.voice?.isNetworkConnectionRequired == false)) {
    val spoken = DialogueStandby.withoutSpokenWakeWord(RussianVoice.spokenText(message))
    if (spoken.isEmpty()) { resumeListening(); return }
    val id = (++utterance).toString()
@@ -732,7 +791,8 @@ class DialogueService : Service() {
     return
    }
   }
-  update("$message\n" + voiceError.ifBlank { "Озвучка недоступна. Проверь русский голос в настройках." })
+  update("$message\n" + if (localOnly) "Для озвучки экрана выбери офлайн-голос." else
+   voiceError.ifBlank { "Озвучка недоступна. Проверь русский голос в настройках." })
   resumeListening()
  }
 
@@ -800,6 +860,7 @@ class DialogueService : Service() {
   mapChoice = null
   recentAddress = null
   deferredDraft.clear()
+  screenButtons.clear()
   actionGeneration++
   recognitionGeneration++
   refinementInFlight = false

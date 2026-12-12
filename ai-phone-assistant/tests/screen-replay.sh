@@ -16,8 +16,15 @@ restore() {
 trap restore EXIT
 adb shell settings put secure enabled_accessibility_services "$service"
 adb shell settings put secure accessibility_enabled 1
-if ! timeout 120s adb shell am instrument -w -e replay screen "$app.test/$app.GigaAmInstrument" | tee /tmp/aipa-screen-replay.log ||
+if ! timeout 180s adb shell am instrument -w -e replay screen "$app.test/$app.GigaAmInstrument" | tee /tmp/aipa-screen-replay.log ||
    ! grep -Fq 'UI_REPLAY_OK:' /tmp/aipa-screen-replay.log; then
   adb logcat -d -b crash -b main -b system -s AndroidRuntime:E ActivityTaskManager:I ReplayFixture:I | tail -180 >&2 || true
   exit 1
 fi
+
+for case in read_buttons_pick_second same_geometry_changed_context_no_click checkout_readonly_no_numbered_click search_old search_advert search_late; do
+  if ! grep -Fq "UI_CASE_OK: $case" /tmp/aipa-screen-replay.log; then
+    echo "Missing 0.9.16 UI scenario: $case" >&2
+    exit 1
+  fi
+done

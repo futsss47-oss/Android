@@ -119,7 +119,8 @@ internal object VisibleScreen {
   return output.values.joinToString("\n").take(650).ifBlank { "На экране не нашёл читаемого текста или знакомых значков." }
  }
 
- fun tryClick(service: PhoneAccessibilityService,expected: Snapshot,bounds: Rect): Boolean {
+ fun tryClick(service: PhoneAccessibilityService,expected: Snapshot,bounds: Rect,
+  beforeClick: () -> Boolean = { true }): Boolean {
   if (!isSameForeground(service,expected)) return false
   val root = service.rootInActiveWindow ?: return false
   val matches = mutableListOf<AccessibilityNodeInfo>()
@@ -139,8 +140,8 @@ internal object VisibleScreen {
    walk(root,0)
    val match = matches.singleOrNull()
    !incomplete && match != null && match.refresh() &&
-    candidate(match,expected.pkg,service.resources.displayMetrics.density) == bounds &&
-    match.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    candidate(match,expected.pkg,service.resources.displayMetrics.density) == bounds && beforeClick() &&
+    runCatching { match.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
   } finally { matches.forEach { it.recycle() }; root.recycle() }
  }
 }

@@ -249,6 +249,7 @@ class PhoneActions(private val context: Context) {
    "sequence" -> {
     val app = requireNotNull(selected)
     val pkg = app.component.packageName
+    var armedSearch: Pair<Int, SearchTransition>? = null
     fun runStep(index: Int, previous: String) {
      if (!isCurrent()) return
      val step = plan.steps.getOrNull(index)
@@ -260,18 +261,39 @@ class PhoneActions(private val context: Context) {
        "click" -> {
         val service = if (index <= 1 && (index == 0 || plan.steps[0].action == "open_app")) startScreen(app)
          else requireService(accessibility)
+        val fill = plan.steps.getOrNull(index + 1)?.takeIf { it.action == "fill" }
+        val precededBySearch = fill != null && (LocalScreenState.isSearchLabel(step.target) ||
+         VisualIconMatcher.fromCommand(ScreenCommand.key(step.target)) == VisualIconMatcher.Icon.SEARCH)
+        if (precededBySearch && !LocalScreenState.isSearchLabel(checkNotNull(fill).target)) {
+         callback("Назови поле поиска. В другое поле после поиска текст не ввожу.")
+         return
+        }
+        val captureSearch: (() -> Boolean)? = if (precededBySearch && fill != null) { {
+         val tree = LocalScreenState.capture(service)
+         if (tree == null || tree.stamp.window.packageName != pkg || tree.adOrModal || tree.privateText) false
+         else {
+          val fieldLabel = ScreenCommand.key(fill.target)
+          val existing = tree.edits.filter { fieldLabel in it.hint }.map { it.id }.toSet()
+          armedSearch = (index + 1) to SearchTransition(tree, existing)
+          true
+         }
+        } } else null
         service.clickAfterLaunch(pkg, step.target, onStep = { success, message ->
-         if (success) runStep(index + 1, message) else callback(message)
+         if (success && (!precededBySearch || armedSearch != null)) runStep(index + 1, message)
+         else callback(message)
         }, isCurrent = isCurrent,
-         requiredWindow = guard?.origin?.takeIf { index == 0 || (index == 1 && plan.steps[0].action == "open_app") })
+         requiredWindow = guard?.origin?.takeIf { index == 0 || (index == 1 && plan.steps[0].action == "open_app") },
+         beforeVerifiedClick = captureSearch)
        }
        "fill" -> {
         require(index == plan.steps.lastIndex && ScreenCommand.isDraftField(step.target))
         val service = if (index == 1 && plan.steps[0].action == "open_app") startScreen(app)
          else requireService(accessibility)
+        val afterSearch = armedSearch?.takeIf { it.first == index }?.second
         service.fillAfterLaunch(pkg, listOf(step.target), step.value, callback, isCurrent = isCurrent,
          requiredWindow = guard?.origin?.takeIf { index == 1 && plan.steps[0].action == "open_app" },
-         onDraftDeferred = checkpoint(app, step.target, step.value))
+         onDraftDeferred = if (afterSearch == null) checkpoint(app, step.target, step.value) else null,
+         afterSearch = afterSearch)
        }
        "map_search" -> {
         require(guard == null) { "Назови приложение карт, чтобы открыть поиск." }

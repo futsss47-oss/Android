@@ -269,9 +269,16 @@ class MainActivity : Activity() {
   val token = prefs.getString("token", "").orEmpty()
   aiBusy = true
   result.text = "DeepSeek обрабатывает команду…"
-  val commandWindow = PhoneAccessibilityService.instance?.foregroundWindow()
+  val commandScreen = PhoneAccessibilityService.instance?.screenStamp()
+  val commandWindow = commandScreen?.window
+  val readMode = ScreenReadRequest.classifyFallback(text)
   thread {
    val proposal = runCatching {
+    if (ScreenReadRequest.allowsRemoteClassification(text)) return@runCatching runCatching {
+     DeepSeekClient.plan(url, token, text, emptyList(), VoiceCatalog(emptyList(), null))
+      .takeIf { it.action == "read_screen" }
+    }.getOrNull() ?: readMode?.let { VoicePlan("read_screen", null, it.wire, "", "") }
+     ?: VoicePlan("reply", null, "", "", "Уточни, что прочитать на экране.")
     val plan = actions.rememberedLaunch(text) ?:
      DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog(commandWindow, text))
     actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(text, plan), commandWindow)
@@ -287,6 +294,13 @@ class MainActivity : Activity() {
        else -> "DeepSeek распознал команду VPN."
       }
       check(runDeviceCommand(text, vpnSource = source))
+     } else if (plan.action == "read_screen") {
+      val service = PhoneAccessibilityService.instance
+      val mode = ScreenReadRequest.restrictMode(text, ScreenReadMode.fromWire(plan.target), readMode)
+      if (service == null || mode == null) result.text = "Чтение экрана недоступно."
+      else LocalScreenReader.read(service, commandScreen, mode, { !isDestroyed && request == requestId }) { summary, _ ->
+       if (!isDestroyed && request == requestId) result.text = summary
+      }
      } else if (plan.action == "telegram_draft") {
       showDraft(plan.draft()) { result.text = "Черновик передан в Telegram. Сообщение не отправлено." }
      } else {
@@ -368,7 +382,8 @@ class MainActivity : Activity() {
      if (service == null) complete("Включи доступ к управлению экраном.")
      else if (service.foregroundPackage() == packageName) {
       complete("Открой нужное приложение и скажи «Прочитай экран» в голосовом диалоге.")
-     } else ScreenOcr.read(service, current, ::complete)
+     } else LocalScreenReader.read(service, service.screenStamp(),
+      ScreenReadRequest.classifyFallback(raw) ?: ScreenReadMode.CONTENT, current) { summary, _ -> complete(summary) }
     }
    }
   } catch (_: Exception) { complete("Android не разрешил выполнить команду.") }

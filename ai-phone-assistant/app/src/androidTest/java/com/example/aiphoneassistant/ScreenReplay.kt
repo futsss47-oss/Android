@@ -195,6 +195,77 @@ internal object ScreenReplay {
   }
   outcomes += "unverified_ack_not_resumable"
   report("unverified_ack_not_resumable")
+
+  fun readOffer(mode: String): Pair<String, ScreenButtonOffer?> {
+   launch(mode)
+   val service = checkNotNull(PhoneAccessibilityService.instance)
+   val complete = CountDownLatch(1)
+   var summary = ""
+   var offer: ScreenButtonOffer? = null
+   val parsed = DeepSeekClient.decodePlan(JSONObject("""{"protocol":2,"action":"read_screen","target":"controls"}"""),
+    "Какие кнопки ты видишь?", VoiceCatalog(emptyList(), null))
+   test.runOnMainSync {
+    LocalScreenReader.read(service, service.screenStamp(), checkNotNull(ScreenReadMode.fromWire(parsed.target)), { true }) { text, buttons ->
+     summary = text
+     offer = buttons
+     complete.countDown()
+    }
+   }
+   check(complete.await(4, TimeUnit.SECONDS)) { "Local button reading did not complete for $mode" }
+   return summary to offer
+  }
+  fun chooseButton(offer: ScreenButtonOffer): String {
+   val service = checkNotNull(PhoneAccessibilityService.instance)
+   val done = CountDownLatch(1)
+   var message = ""
+   test.runOnMainSync {
+    LocalScreenReader.choose(service, offer, service.screenStamp(),
+     checkNotNull(ScreenReadRequest.screenOrdinal("нажми вторую")), { true }) {
+     message = it
+     done.countDown()
+    }
+   }
+   check(done.await(4, TimeUnit.SECONDS))
+   return message
+  }
+  val (listed, fresh) = readOffer("controls_fresh")
+  check(listed.contains("1. Поиск") && listed.contains("2. Поиск") && listed.contains("сверху") && listed.contains("снизу")) { listed }
+  check(chooseButton(checkNotNull(fresh)).startsWith("Нажал") && waitFor { marker() == "controls_fresh:lower" })
+  outcomes += "read_buttons_pick_second"
+  report("read_buttons_pick_second")
+  val (_, changed) = readOffer("controls_changed")
+  SystemClock.sleep(2200)
+  check(!chooseButton(checkNotNull(changed)).startsWith("Нажал") && marker() == "controls_changed:none")
+  outcomes += "same_geometry_changed_context_no_click"
+  report("same_geometry_changed_context_no_click")
+  val (checkout, denied) = readOffer("controls_checkout")
+  check(denied == null && checkout.contains("Оплатить") && marker() == "controls_checkout:none")
+  outcomes += "checkout_readonly_no_numbered_click"
+  report("checkout_readonly_no_numbered_click")
+
+  fun verifySearch(mode: String, expected: String, success: Boolean) {
+   launch(mode)
+   val finished = CountDownLatch(1)
+   var message = ""
+   var deferral = false
+   val chain = VoicePlan("sequence", fixtureApp, "", "", "", listOf(
+    VoiceStep("open_app", "", ""), VoiceStep("click", "Поиск", ""), VoiceStep("fill", "Поиск", "чай")))
+   test.runOnMainSync {
+    actions.executeVoice(chain, onDraftDeferred = { _, _ -> deferral = true }) { result ->
+     message = result
+     finished.countDown()
+    }
+   }
+   check(finished.await(11, TimeUnit.SECONDS) && !deferral && waitFor { marker() == "$mode:$expected" }) {
+    "Search sequence had unexpected side-effects in $mode: '${marker()}', reply '$message', deferred $deferral"
+   }
+   check(message.startsWith("Ввёл") == success) { "Unexpected search result in $mode: $message" }
+   outcomes += mode
+   report(mode)
+  }
+  verifySearch("search_old", "clicks=1;writes=0", false)
+  verifySearch("search_advert", "clicks=1;writes=0", false)
+  verifySearch("search_late", "clicks=1;writes=1;value=чай", true)
   return outcomes.joinToString(", ")
  }
 }

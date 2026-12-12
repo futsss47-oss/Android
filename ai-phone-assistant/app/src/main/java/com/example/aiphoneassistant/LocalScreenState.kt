@@ -1,0 +1,151 @@
+package com.example.aiphoneassistant
+
+import android.graphics.Rect
+import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import java.security.MessageDigest
+
+/** Local-only windows, node identity and semantics. None of these types has a network representation. */
+internal data class LocalScreenStamp(val window: VoiceScreenWindow, val screenRevision: Long, val appRevision: Long)
+internal data class LocalNodeId(val windowId: Int, val source: Int, val unique: String?, val viewId: String?, val kind: String)
+internal data class LocalControl(val id: LocalNodeId, val path: String, val label: String, val bounds: Rect)
+internal data class LocalEditable(val id: LocalNodeId, val hint: List<String>, val bounds: Rect, val enabled: Boolean, val focused: Boolean)
+internal data class LocalScreenTree(
+ val stamp: LocalScreenStamp, val frame: Rect, val fingerprint: String, val labels: List<String>,
+ val shownButtons: List<String>, val controls: List<LocalControl>, val edits: List<LocalEditable>,
+ val privateText: Boolean, val adOrModal: Boolean, val actionSensitive: Boolean
+)
+internal data class SearchTransition(
+ val initial: LocalScreenTree, val existingFields: Set<LocalNodeId>
+) {
+ fun select(tree: LocalScreenTree, label: String): LocalEditable? {
+  if (tree.stamp.window.packageName != initial.stamp.window.packageName ||
+   tree.stamp.appRevision != initial.stamp.appRevision || tree.adOrModal || tree.privateText) return null
+  if (tree.stamp.window != initial.stamp.window &&
+   (tree.frame.width() < initial.frame.width() * 0.75 || tree.frame.height() < initial.frame.height() * 0.60)) return null
+  val available = tree.edits.filter { edit -> edit.hint.any { it == label } }
+  return available.singleOrNull()?.takeIf { it.enabled && it.focused && it.id !in existingFields }
+ }
+}
+
+internal object LocalScreenState {
+ private val readableNavigation = setOf("поиск", "искать", "лупа", "search", "настройки", "settings",
+  "фильтр", "фильтры", "filters", "сортировка", "sort", "каталог", "catalog", "меню", "menu")
+ private val searchLabels = setOf("поиск", "поиск товаров", "строка поиска", "поле поиска", "поисковая строка", "искать", "лупа", "search", "search products", "search field")
+ private val privateLabels = Regex("""(?:^| )(?:код подтверждения|одноразовый код|pin код|пароль|password|passcode|one time code|verification code|cvv|cvc)(?: |$)""")
+ private val adLabels = Regex("""(?:^| )(?:реклама|закрыть рекламу|пропустить рекламу|закрыть предложение|спецпредложение|промо|рекламный материал|спонсорский материал|спонсировано|закрыть баннер|advertisement|sponsored|promoted|skip ad|close ad)(?: |$)""")
+ private val adView = Regex("""(?:^|[_.:/])(?:ad|ads|promo|interstitial|advertisement)(?:[_.:/]|$)""")
+ fun isSearchLabel(raw: String) = ScreenCommand.key(raw) in searchLabels
+
+ fun id(node: AccessibilityNodeInfo) = LocalNodeId(node.windowId, node.hashCode(),
+  if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null, node.viewIdResourceName,
+  node.className?.toString().orEmpty())
+
+ private fun safeLabel(raw: String) = ScreenCommand.key(raw) in readableNavigation &&
+  ScreenCommand.isNavigationLabel(raw) && !DropdownCommand.blockingText(raw)
+
+ private fun nodeBounds(node: AccessibilityNodeInfo) = Rect().apply(node::getBoundsInScreen)
+ private fun surfaces(root: AccessibilityNodeInfo): Pair<Rect, Boolean> {
+  val owner = root.window ?: return nodeBounds(root) to true
+  return try {
+   val rect = Rect().apply(owner::getBoundsInScreen)
+   (if (rect.isEmpty) nodeBounds(root) else rect) to (owner.type == AccessibilityWindowInfo.TYPE_APPLICATION)
+  } finally { owner.recycle() }
+ }
+ private fun readLabels(node: AccessibilityNodeInfo) = listOfNotNull(node.text, node.contentDescription)
+  .map { it.toString().trim().take(150) }.filter(String::isNotBlank).distinct()
+ fun fieldNames(node: AccessibilityNodeInfo): List<String> {
+  val linked = node.labeledBy
+  return try { listOfNotNull(node.hintText, node.contentDescription, linked?.text)
+   .map { ScreenCommand.key(it.toString().take(150)) }.filter(String::isNotBlank).distinct() }
+  finally { linked?.recycle() }
+ }
+
+ fun capture(service: PhoneAccessibilityService): LocalScreenTree? {
+  val root = service.rootInActiveWindow ?: return null
+  return try {
+   val stamp = service.screenStamp() ?: return null
+   if (root.windowId != stamp.window.windowId || root.packageName?.toString() != stamp.window.packageName ||
+    DropdownCommand.blockedPackage(stamp.window.packageName)) return null
+   val (frame, applicationWindow) = surfaces(root)
+   val hash = MessageDigest.getInstance("SHA-256")
+   val labels = linkedSetOf<String>()
+   val buttons = linkedSetOf<String>()
+   val controls = mutableListOf<LocalControl>()
+   val edits = mutableListOf<LocalEditable>()
+   var visited = 0
+   var incomplete = false
+   var privateText = false
+   var ads = !applicationWindow
+   var sensitiveAction = false
+
+   fun add(value: String) {
+    hash.update(value.toByteArray(Charsets.UTF_8))
+    hash.update(0)
+   }
+   fun walk(node: AccessibilityNodeInfo, depth: Int, path: String) {
+    if (incomplete || !node.isVisibleToUser || node.windowId != stamp.window.windowId ||
+     node.packageName?.toString() != stamp.window.packageName) return
+    if (++visited > 500 || depth > 30) { incomplete = true; return }
+    val bounds = nodeBounds(node)
+    val available = node.isEnabled
+    val editable = node.isEditable
+    val names = if (node.isPassword) emptyList() else readLabels(node)
+    val semantics = names + listOfNotNull(node.hintText).map { it.toString().take(150) }
+    val key = semantics.joinToString(" ") { ScreenCommand.key(it) }
+    if (node.isPassword || privateLabels.containsMatchIn(key)) privateText = true
+    if (adLabels.containsMatchIn(key) || adView.containsMatchIn(node.viewIdResourceName.orEmpty()))
+     ads = true
+    if (semantics.any(DropdownCommand::blockingText)) sensitiveAction = true
+    val identity = id(node)
+    add("$path|$identity|$bounds|$available|$editable|" + names.joinToString("\u001f"))
+    if (labels.size < 45) names.forEach { if (labels.size < 45) labels += it }
+    val isClick = node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+    if (!editable && !node.isPassword && isClick && !bounds.isEmpty && frame.contains(bounds)) {
+     if (buttons.size < 25) names.forEach { if (buttons.size < 25) buttons += it }
+     val allowed = names.firstOrNull(::safeLabel)
+     if (allowed != null && names.all(ScreenCommand::isNavigationLabel) && available && !node.isCheckable)
+      controls += LocalControl(identity, path, allowed, bounds)
+    }
+    if ((editable || identity.kind.endsWith("EditText")) && !node.isPassword && !bounds.isEmpty && frame.contains(bounds)) {
+     val hints = fieldNames(node)
+     val writable = editable && available && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+     if (hints.isNotEmpty() && hints.all(ScreenCommand::isDraftField)) edits += LocalEditable(identity, hints, bounds, writable, node.isFocused)
+    }
+    for (i in 0 until node.childCount) {
+     if (incomplete) break
+     val child = node.getChild(i) ?: continue
+     try { walk(child, depth + 1, "$path.$i") } finally { child.recycle() }
+    }
+   }
+   walk(root, 0, "0")
+   if (incomplete || frame.isEmpty || service.screenStamp() != stamp) return null
+   LocalScreenTree(stamp, frame, hash.digest().joinToString("") { "%02x".format(it) }, labels.toList(),
+    buttons.toList(), controls.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }, { it.path })), edits,
+    privateText, ads, sensitiveAction)
+  } finally { root.recycle() }
+ }
+
+ fun clickNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): Boolean {
+  val latest = capture(service) ?: return false
+  if (!sameActionable(proof, latest) || chosen !in latest.controls) return false
+  val parts = chosen.path.split(".").drop(1).map { it.toIntOrNull() ?: return false }
+  var node = service.rootInActiveWindow ?: return false
+  try {
+   for (idx in parts) {
+    val next = node.getChild(idx) ?: return false
+    node.recycle()
+    node = next
+   }
+   return node.refresh() && service.screenStamp() == proof.stamp && id(node) == chosen.id && nodeBounds(node) == chosen.bounds &&
+    node.isEnabled && !node.isEditable && !node.isPassword && !node.isCheckable && node.isVisibleToUser &&
+    node.isClickable && readLabels(node).any { it == chosen.label && safeLabel(it) } &&
+    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+  } finally { node.recycle() }
+ }
+
+ fun sameActionable(before: LocalScreenTree, after: LocalScreenTree) =
+  before.stamp == after.stamp && before.frame == after.frame && before.fingerprint == after.fingerprint &&
+   !after.privateText && !after.adOrModal && !after.actionSensitive
+}

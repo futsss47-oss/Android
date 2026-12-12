@@ -55,7 +55,8 @@ object DeepSeekClient {
   val context = JSONArray()
   history.takeLast(8).forEach { context.put(JSONObject().put("role", it.role).put("content", it.content.take(500))) }
   val input = JSONObject().put("protocol", 2).put("command", command).put("history", context)
-   .put("vpn_control", true).put("draft_sequences", true).put("command_sequences", true).put("taxi_navigation", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
+   .put("vpn_control", true).put("draft_sequences", true).put("command_sequences", true).put("taxi_navigation", true)
+   .put("screen_read", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   if (alternatives.isNotEmpty()) input.put("alternatives", JSONArray(alternatives.take(2).map { it.take(500) }))
   return input
  }
@@ -63,6 +64,13 @@ object DeepSeekClient {
  internal fun decodePlan(obj: JSONObject, command: String, catalog: VoiceCatalog): VoicePlan {
   require(obj.optInt("protocol") == 2) { "Сервер DeepSeek нужно обновить для новых голосовых команд." }
   val action = obj.getString("action")
+  if (action == "read_screen") {
+   val kind = ScreenReadMode.fromWire(obj.optString("target"))
+   require(ScreenReadRequest.allowsRemoteClassification(command) && kind != null &&
+    obj.isNull("app_id") && obj.optString("value").isEmpty() && obj.optString("reply").isEmpty() &&
+    !obj.has("steps") && !obj.has("argument")) { "Некорректная команда чтения экрана." }
+   return VoicePlan(action, null, kind.wire, "", "")
+  }
   if (ScreenCommand.isDictationOnly(command) && action !in setOf("reply", "fill", "telegram_draft"))
    return VoicePlan("reply", null, "", "", "В этой команде запрошен ввод текста. Другие действия не выполняю.")
   require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence","vpn_enable","vpn_disable"))

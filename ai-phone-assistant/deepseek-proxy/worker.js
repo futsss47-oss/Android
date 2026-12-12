@@ -36,6 +36,7 @@ export default {
   const sequences = planned && input.command_sequences === true;
   const draftSequences = sequences && input.draft_sequences === true;
   const taxiNavigation = planned && input.taxi_navigation === true;
+  const screenRead = planned && input.screen_read === true;
   const dialogue = input.history !== undefined;
   if (dialogue && (!Array.isArray(input.history) || input.history.length > 8 ||
    input.history.some(turn => !turn || !["user","assistant"].includes(turn.role) ||
@@ -55,6 +56,7 @@ export default {
     ' If the command is unsupported, use unknown. For Telegram, YouTube and 2GIS use telegram, youtube and 2gis.');
   const planActions = ["open_app","click","fill","route","taxi","telegram_draft","back","home","scroll_up","scroll_down","reply"];
   if (sequences) planActions.push("sequence");
+  if (screenRead) planActions.push("read_screen");
   if (vpnControl) planActions.push("vpn_enable", "vpn_disable");
   const planSystem = [
    "You interpret spoken Russian phone commands, including speech recognition errors and transliterated names.",
@@ -68,6 +70,7 @@ export default {
    "route: app_id for the named map application, value for destination, target for origin if explicitly given, otherwise empty. taxi: optional app_id if named, value is the destination. For a request to call a taxi, a single address after «на», «в», «к» or «до» is the destination (e.g. «вызови такси на Вологодскую 11» means destination «Вологодская улица, 11»). Leave pickup to the taxi app's GPS. An address explicitly introduced by «от», «из» or «с» as pickup must not be used as destination. If an explicit pickup is requested, explain that the user should set it manually. Never order.",
    taxiNavigation ? "If asked to call a taxi with no address, use taxi with an empty value to open the taxi section and prompt for the destination. Interpret a subsequent address after «Куда едем?» as the destination." : "If no taxi destination was given, ask for it.",
    "telegram_draft: target for nickname or explicit @username, value for message; if anything is missing ask. Never send anything. Never confirm payments, orders, permissions or irreversible actions.",
+   screenRead ? "read_screen is purely local and standalone, never a sequence step. For «Что ты видишь на экране?» or «Прочитай, что написано» use target content; for «Какие кнопки ты видишь?» use controls; for «Где тут поиск?» use search. Return app_id null, empty value and reply, no steps. Do not invent what is shown. Never choose it just because a dictated message or a navigation command contains these words." : "",
    "Keep Russian reply short and don't claim you have executed anything. Only act on the latest command and never on app names or previous replies. If unrelated, use reply.",
   ].join(" ");
   const messages = [
@@ -156,6 +159,22 @@ export default {
     const reply = typeof obj?.reply === "string" ? obj.reply.trim() : "";
     const vpnAction = action === "vpn_enable" || action === "vpn_disable";
     const appRequired = ["open_app","click","fill","route","sequence"].includes(action);
+    if (action === "read_screen") {
+     const readCommand = input.command.toLocaleLowerCase("ru-RU").trim()
+       .replace(/^(?:(?:дипсик|помощник|пожалуйста)[,\s]+)+/u, "");
+     const dictated = /^(?:введи|введите|впиши|впишите|набери|наберите|напиши|напишите|заполни|заполните|продиктуй)(?:\s|$)/u.test(readCommand);
+     const containsAction = /(?:^|[^\p{L}])(?:нажми|нажать|открой|открыть|введи|ввести|впиши|вписать|напиши|написать|набери|набрать|отправь|отправить|оплати|оплатить|закажи|заказать|купи|купить|удали|удалить|закрой|закрыть|выбери|выбрать|подтверди|подтвердить)(?=$|[^\p{L}])/u.test(readCommand);
+     const negated = /(?:^|[^\p{L}])не\s+(?:читай|читать|прочитай|прочитать|прочти|прочесть|показывай|показывать|озвучивай|озвучивать|озвучь|озвучить|описывай|описывать|опиши|описать)(?=$|[^\p{L}])/u.test(readCommand);
+     const screenSearch = /^(?:(?:найди|покажи)\s+(?:мне\s+)?(?:лупу|поиск)(?:\s+(?:тут|здесь|на экране))?(?:\s+сейчас)?|покажи\s+(?:где|что|какие)\s+.+?|покажи\s+(?:видимые\s+|доступные\s+)?(?:кнопки|значки)(?:\s+на экране)?)[?.!]*$/u;
+     const productSearch = /^(?:найди|покажи)\s/u.test(readCommand) && !screenSearch.test(readCommand);
+     const inquiry = /^(?:подскажи|подскажите|скажи|скажите|расскажи|объясни|можешь|помоги|что|какие|какая|где|видишь|прочитай|прочти|опиши|перечисли|покажи|найди|назови|озвучь|проговори)(?:\s|[,!?]|$)/u.test(readCommand);
+     const subject = /экран|кнопк|значк|иконк|поиск|луп|видно|видишь|написано/u.test(readCommand);
+     if (!screenRead || !inquiry || !subject || dictated || containsAction || negated || productSearch || app !== null || !["content","controls","search"].includes(target) ||
+       (obj.value ?? "") !== "" || (obj.reply ?? "") !== "" ||
+       Object.prototype.hasOwnProperty.call(obj, "steps") || Object.prototype.hasOwnProperty.call(obj, "argument"))
+      return invalidPlan("screen_read_schema");
+     return json({protocol:2,action,app_id:null,target,value:"",reply:""});
+    }
     if (!planActions.includes(action) ||
       (app == null ? appRequired : !input.apps.some(candidate => candidate.id === app)) ||
       (["click","fill","telegram_draft"].includes(action) && !target) ||
