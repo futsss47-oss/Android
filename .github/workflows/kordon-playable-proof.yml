@@ -1,0 +1,133 @@
+name: Лесной кордон • Проверка игры 0.4.1
+on:
+  push:
+    branches: [game/kordon-android]
+    paths: ['.github/workflows/kordon-playable-proof.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  playable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Fetch two immutable signed APK artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kordon-proof" "$RUNNER_TEMP/kordon-screens"
+          fetch() {
+            local run="$1" artifact="$2" commit="$3" digest="$4" name="$5"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/kordon-proof/$name-run.json"
+            jq -e --arg sha "$commit" --argjson run "$run" '.id==$run and .head_sha==$sha and .head_branch=="game/kordon-android" and .path==".github/workflows/kordon-release.yml" and .conclusion=="success"' "$RUNNER_TEMP/kordon-proof/$name-run.json" >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$RUNNER_TEMP/kordon-proof/$name-artifact.json"
+            jq -e --arg sha "$commit" --arg d "sha256:$digest" --argjson run "$run" --argjson artifact "$artifact" '.id==$artifact and .workflow_run.id==$run and .workflow_run.head_sha==$sha and .name=="Lesnoy-Kordon-release" and .digest==$d and .expired==false' "$RUNNER_TEMP/kordon-proof/$name-artifact.json" >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/kordon-proof/$name.zip"
+            echo "$digest  $RUNNER_TEMP/kordon-proof/$name.zip" | sha256sum --check
+            unzip -p "$RUNNER_TEMP/kordon-proof/$name.zip" Lesnoy-Kordon.apk > "$RUNNER_TEMP/kordon-proof/$name.apk"
+            test -s "$RUNNER_TEMP/kordon-proof/$name.apk"
+          }
+          fetch 46059099778 15228210944 12d32ac9cb30cc1cc2013dc3d32743ad254d90a8 04c0a46ce814969b73b502ac1d52f7a5c3272791b8e8eb3751a8ceafb72c986c old
+          fetch 49005948826 16630042532 92b7e246d99e1aa51c18d7e256fee9a33aca41c3 af03f4461499a358e0433c1843694f5e7cd55d29f6c8a1ffeb946d40ea344e31 new
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if ! test -x "$tools/apksigner"; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          cert=7b2c1646a563f1a763ac33babbc1d00c5af3decea279fba9f4ff6b1e217c6b95
+          for name in old new; do
+            fp=$("$tools/apksigner" verify --print-certs "$RUNNER_TEMP/kordon-proof/$name.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$fp" = "$cert"
+            "$tools/aapt" dump badging "$RUNNER_TEMP/kordon-proof/$name.apk" | sed -n '1p'
+          done
+      - name: Enable ephemeral Android hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kordon-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run version-pinned playable upgrade through touchscreen UI
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          disable-animations: true
+          script: |
+            cat > "$RUNNER_TEMP/kordon-proof/check.py" <<'PY'
+            import os, re, struct, subprocess, time, xml.etree.ElementTree as ET
+            from pathlib import Path
+            tmp=Path(os.environ["RUNNER_TEMP"]); screens=tmp/"kordon-screens"
+            pkg="ru.futsss47.kordon"
+            def adb(*args, timeout=30):
+                return subprocess.check_output(["adb",*args],stderr=subprocess.STDOUT,timeout=timeout)
+            def node(label, seconds=38):
+                deadline=time.monotonic()+seconds
+                while time.monotonic()<deadline:
+                    try:
+                        adb("shell","uiautomator","dump","/sdcard/kordon-proof.xml",timeout=12)
+                        raw=adb("exec-out","cat","/sdcard/kordon-proof.xml",timeout=7)
+                        for el in ET.fromstring(raw).iter("node"):
+                            value=el.get("text","")+" "+el.get("content-desc","")
+                            if label.lower() not in value.lower(): continue
+                            l,t,r,b=map(int,re.findall(r"\d+",el.attrib["bounds"]))
+                            if r>l and b>t:
+                                return ((l+r)//2,(t+b)//2)
+                    except (subprocess.SubprocessError,ET.ParseError,ValueError,KeyError):
+                        pass
+                    time.sleep(.65)
+                raise AssertionError("Expected text in Android WebView: "+label)
+            def tap(label):
+                x,y=node(label)
+                adb("shell","input","tap",str(x),str(y))
+            def capture(name):
+                raw=adb("exec-out","screencap","-p")
+                assert raw.startswith(b"\x89PNG") and len(raw)>25000, "Expected rendered landscape, not blank/system view"
+                w,h=struct.unpack(">II",raw[16:24])
+                assert w>h and h>=320, (w,h)
+                (screens/(name+".png")).write_bytes(raw)
+                return w,h
+            def activity():
+                result=adb("shell","am","start","-W","-n",pkg+"/.GameActivity")
+                assert b"Status: ok" in result and b"GameActivity" in result,result.decode()
+            def install(name):
+                result=adb("install","--no-incremental","-r",str(tmp/"kordon-proof"/(name+".apk")),timeout=110)
+                assert b"Success" in result,result.decode()
+            def first():
+                raw=adb("shell","dumpsys","package",pkg).decode()
+                return re.search(r"firstInstallTime=(.*)",raw).group(1).strip()
+            adb("shell","wm","density","160")
+            adb("shell","wm","size","480x960")
+            install("old"); version_first=first(); activity()
+            # Android Back toggles the initial journal without relying on scroll layout of 0.3.8.
+            time.sleep(2)
+            adb("shell","input","keyevent","4")
+            tap("Войти · Мастерская")
+            node("Выйти наружу")
+            capture("01-old-inside")
+            time.sleep(2)
+            adb("shell","input","keyevent","4")
+            node("Продолжить")
+            adb("shell","am","force-stop",pkg)
+            install("new"); assert version_first==first(); activity()
+            tap("Продолжить")
+            node("Выйти наружу")
+            w,h=capture("02-new-restored-inside")
+            print("SIGNED_UPGRADE_AND_MIGRATED_ROOM_OK")
+            # Move the actual Android joystick north until the interior door becomes the action.
+            x=61; y=h-58
+            adb("shell","input","swipe",str(x),str(y),str(x),str(y-35),"1320")
+            tap("Открыть дверь")
+            node("Закрыть дверь")
+            capture("03-new-touch-opened-door")
+            print("ANDROID_WEBVIEW_JOYSTICK_AND_DOOR_TAP_OK")
+            adb("shell","input","keyevent","4"); node("Продолжить")
+            adb("shell","am","force-stop",pkg); activity()
+            tap("Продолжить"); node("Закрыть дверь")
+            capture("04-door-after-restart")
+            print("ANDROID_FULL_PROCESS_RESTART_SAVED_DOOR_OK")
+            PY
+            python "$RUNNER_TEMP/kordon-proof/check.py"
+      - name: Save actual in-game screenshots only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kordon-0.4.1-WebView-screens
+          path: ${{ runner.temp }}/kordon-screens/*.png
+          if-no-files-found: ignore
