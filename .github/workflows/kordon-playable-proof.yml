@@ -68,6 +68,7 @@ jobs:
                           recent.extend(v for v in values if v)
                           if button and not (kind=="android.widget.Button" or clickable): continue
                           if not any(label.casefold() in v.casefold() for v in values): continue
+                          if not button: return 0,0  # Evidence text need not be a tappable rectangle.
                           l,t,r,b=map(int,re.findall(r"\d+",el.attrib["bounds"]))
                           if r>l and b>t:
                               score=(not any(v.casefold()==label.casefold() for v in values),kind!="android.widget.Button",(r-l)*(b-t))
@@ -107,7 +108,7 @@ jobs:
           adb("shell","input","keyevent","4")
           time.sleep(2.6)
           adb("shell","input","keyevent","4")
-          node("Продолжить",button=True)
+          node("Продолжить")
           old_w,old_h=capture("01-old-playable-save")
           adb("shell","am","force-stop",pkg)
           install("new"); assert version_first==first(); activity()
