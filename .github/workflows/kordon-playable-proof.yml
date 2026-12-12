@@ -102,28 +102,26 @@ jobs:
           adb("shell","wm","density","160")
           adb("shell","wm","size","480x960")
           install("old"); version_first=first(); activity()
-          # Android Back toggles the initial journal without relying on scroll layout of 0.3.8.
-          time.sleep(2)
+          # Establish an old active save quickly; never wait for multiple Android UI dumps while zombies can kill the idle character.
+          node("ПОЛЕВОЙ ЖУРНАЛ")
           adb("shell","input","keyevent","4")
-          node("Войти · Мастерская")
-          capture("00-old-playable-before-touch")
-          tap("Войти · Мастерская")
-          try:
-              node("Выйти наружу",seconds=8)
-          except AssertionError:
-              # A physical key may set up the old save; the new build still requires assigned touch assertions.
-              adb("shell","input","keyevent","KEYCODE_E")
-              node("Выйти наружу")
-          capture("01-old-inside")
-          time.sleep(2)
+          time.sleep(2.6)
           adb("shell","input","keyevent","4")
-          node("Продолжить")
+          node("Продолжить",button=True)
+          old_w,old_h=capture("01-old-playable-save")
           adb("shell","am","force-stop",pkg)
           install("new"); assert version_first==first(); activity()
+          node("Продолжить",button=True)
+          w,h=capture("02-new-migrated-save")
+          assert (w,h)==(old_w,old_h)
+          print("SIGNED_UPGRADE_AND_OLD_SAVE_VISIBLE_OK",flush=True)
+          # Touch the real Continue button, then the gold in-game action button without waiting exposed near the starting zombies.
           tap("Продолжить")
+          time.sleep(.65)
+          adb("shell","input","touchscreen","tap",str(w-110),str(h-35))
           node("Выйти наружу")
-          w,h=capture("02-new-restored-inside")
-          print("SIGNED_UPGRADE_AND_MIGRATED_ROOM_OK")
+          capture("02b-new-touch-entered-room")
+          print("ANDROID_WEBVIEW_TOUCH_ENTERED_ROOM_OK",flush=True)
           # Move the actual Android joystick north until the interior door becomes the action.
           x=61; y=h-58
           adb("shell","input","swipe",str(x),str(y),str(x),str(y-35),"1320")
