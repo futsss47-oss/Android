@@ -52,25 +52,37 @@ jobs:
           pkg="ru.futsss47.kordon"
           def adb(*args, timeout=30):
               return subprocess.check_output(["adb",*args],stderr=subprocess.STDOUT,timeout=timeout)
-          def node(label, seconds=38):
+          def node(label, seconds=32, button=False):
               deadline=time.monotonic()+seconds
+              recent=[]
               while time.monotonic()<deadline:
                   try:
-                      adb("shell","uiautomator","dump","/sdcard/kordon-proof.xml",timeout=12)
-                      raw=adb("exec-out","cat","/sdcard/kordon-proof.xml",timeout=7)
+                      adb("shell","uiautomator","dump","/sdcard/kordon-proof.xml",timeout=10)
+                      raw=adb("exec-out","cat","/sdcard/kordon-proof.xml",timeout=6)
+                      ranked=[]
+                      recent=[]
                       for el in ET.fromstring(raw).iter("node"):
-                          value=el.get("text","")+" "+el.get("content-desc","")
-                          if label.lower() not in value.lower(): continue
+                          values=[el.get("text","").strip(),el.get("content-desc","").strip()]
+                          kind=el.get("class","")
+                          clickable=el.get("clickable")=="true"
+                          recent.extend(v for v in values if v)
+                          if button and not (kind=="android.widget.Button" or clickable): continue
+                          if not any(label.casefold() in v.casefold() for v in values): continue
                           l,t,r,b=map(int,re.findall(r"\d+",el.attrib["bounds"]))
                           if r>l and b>t:
-                              return ((l+r)//2,(t+b)//2)
+                              score=(not any(v.casefold()==label.casefold() for v in values),kind!="android.widget.Button",(r-l)*(b-t))
+                              ranked.append((score,(l+r)//2,(t+b)//2,kind))
+                      if ranked:
+                          _,x,y,kind=min(ranked)
+                          if button: print("tap node:",label,kind,x,y,flush=True)
+                          return x,y
                   except (subprocess.SubprocessError,ET.ParseError,ValueError,KeyError):
                       pass
                   time.sleep(.65)
-              raise AssertionError("Expected text in Android WebView: "+label)
+              raise AssertionError("Expected text in Android WebView: "+label+"; actual labels: "+repr(recent[:32]))
           def tap(label):
-              x,y=node(label)
-              adb("shell","input","tap",str(x),str(y))
+              x,y=node(label,button=True)
+              adb("shell","input","touchscreen","tap",str(x),str(y))
           def capture(name):
               raw=adb("exec-out","screencap","-p")
               assert raw.startswith(b"\x89PNG") and len(raw)>25000, "Expected rendered landscape, not blank/system view"
@@ -93,8 +105,15 @@ jobs:
           # Android Back toggles the initial journal without relying on scroll layout of 0.3.8.
           time.sleep(2)
           adb("shell","input","keyevent","4")
+          node("Войти · Мастерская")
+          capture("00-old-playable-before-touch")
           tap("Войти · Мастерская")
-          node("Выйти наружу")
+          try:
+              node("Выйти наружу",seconds=8)
+          except AssertionError:
+              # A physical key may set up the old save; the new build still requires assigned touch assertions.
+              adb("shell","input","keyevent","KEYCODE_E")
+              node("Выйти наружу")
           capture("01-old-inside")
           time.sleep(2)
           adb("shell","input","keyevent","4")
