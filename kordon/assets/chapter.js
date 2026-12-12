@@ -4,7 +4,7 @@ const sites={
  walk:{x:2230,y:884},pump:{x:2700,y:446},boat:{x:2396,y:880},
  home:{x:1200,y:292},bus:{x:2200,y:575},clinic:{x:3290,y:386}
 };
-const river=[[2240,0,144,495],[2240,571,144,302],[2240,895,144,557]];
+const river=[[2240,0,144,495],[2240,571,144,302],[2240,895,144,LEG_H-895]];
 const districtBuildings=[
  {x:1700,y:284,w:216,h:114,name:"Автобаза",kind:"depot",loot:[3,7,3,3]},
  {x:2650,y:300,w:166,h:117,name:"Насосная",kind:"pump",loot:[2,4,1,1]},
@@ -14,7 +14,15 @@ function chapterRoute(){
  if(s.ending)return null;
  if(!s.looted.includes(0)&&!s.parts&&!s.car.hp)return [doors(0),"Найти детали в мастерской"];
  if(!s.car.hp&&s.parts&&!s.generator)return [s.car,"Починить универсал"];
- if(!s.generator&&!s.parts)return [doors(0),"Снять деталь со стеллажа в мастерской"];
+ if(!s.generator&&!s.parts){
+  const room=interior(0);
+  if(room.containers.some(f=>stock(room,f.slot)[2]>0))return [doors(0),"Найти детали в ящиках мастерской"];
+  if(!edits(room)?.salvaged)return [doors(0),"Проверить насос в мастерской"];
+  const pool=buildings.map((b,i)=>({i,b,d:dist(doors(i),s.p)})).sort((a,b)=>a.d-b.d);
+  const target=pool.find(o=>{const r=interior(o.i);return r.containers.some(f=>stock(r,f.slot)[2]>0)});
+  if(target)return [doors(target.i),"Найти детали · "+target.b.name];
+  return [doors(0),"Мастерская · детали закончились"];
+ }
  if(!s.generator)return [{x:1204,y:223},"Запитать рацию на ферме"];
  return [
  [sites.radio,"Ответить на сигнал"],[sites.depot,"Найти трос и карту на АТП"],
@@ -64,16 +72,8 @@ function chapterActions(near){
  });
 }
 function roomShelf(i){const b=buildings[i];return {x:b.x+24,y:b.y+24}}
-function roomExit(i){const b=buildings[i];return {x:b.x+b.w/2,y:b.y+b.h-14}}
-function insideActions(){
- const i=s.hidden,pos=roomShelf(i),items=[];
- if(dist(s.p,pos)<34)items.push({label:s.looted.includes(i)?"Осмотреть стеллаж":"Обыскать стеллаж",fn:()=>{
-  if(!s.looted.includes(i)){const [f,a,p,w]=buildings[i].loot;s.food+=f;s.ammo+=a;s.parts+=p;s.wood+=w;s.looted.push(i);s.xp[0]++;say("Припасы: еда +"+f+" · патроны +"+a+" · детали +"+p)}
-  else if(i===0&&!s.parts){s.parts++;say("Разобран старый насос: деталь +1")}else say("Припасы уже собраны")
- }});
- if(dist(s.p,roomExit(i))<36)items.push({label:"Выйти наружу",fn:()=>{Object.assign(s.p,doors(i));if(s.companion)Object.assign(s.companion,doors(i));s.hidden=-1;s.hurt=1}});
- return items;
-}
+function roomExit(i){const b=buildings[i],offset=interiorType(b)==="home"?-18:0;return {x:b.x+b.w/2+offset,y:b.y+b.h-14}}
+function insideActions(){return interiorActions(s.hidden);}
 function followCompanion(dt,walls){
  const c=s.companion;if(!c)return;
  if(s.drive||s.hidden>=0){c.x=s.p.x;c.y=s.p.y;return}

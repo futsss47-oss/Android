@@ -4,7 +4,7 @@ const vec = (x,y) => new SAT.Vector(x,y);
 const hull = new SAT.Polygon(vec(0,0),[vec(-25,-11),vec(24,-11),vec(26,-8),vec(26,8),vec(24,11),vec(-25,11)]);
 const contact = new SAT.Response();
 let staticKey = "", collisionWalls = [], navOpen, navFields = new Map();
-const CELL=12,COLS=Math.ceil(W/CELL),ROWS=Math.ceil(H/CELL);
+const CELL=12,COLS=Math.ceil(LEG_W/CELL),ROWS=Math.ceil(LEG_H/CELL);
 function prepWalls(walls) {
  const key=[s.bridge,s.gate,...s.walls,...s.extra.map(v=>v.x+","+v.y)].join(";");
  if(key===staticKey)return;
@@ -14,7 +14,7 @@ function prepWalls(walls) {
 }
 function carTouches(x,y,angle,walls) {
  hull.pos.x=x;hull.pos.y=y;hull.setAngle(angle);
- if(hull.calcPoints.some(p=>x+p.x<0||x+p.x>W||y+p.y<0||y+p.y>H))return true;
+ if(hull.calcPoints.some(p=>worldBlocked(x+p.x,y+p.y,0)))return true;
  for(const wall of walls){
   if(x+29<wall.x||y+29<wall.y||x-29>wall.x+wall.w||y-29>wall.y+wall.h)continue;
   if(SAT.testPolygonPolygon(hull,wall.body,contact.clear()))return true;
@@ -29,7 +29,7 @@ const towards=(v,target,delta)=>v+clamp(target-v,-delta,delta);
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 function driveStep(dx,dy,dt,walls){
  const c=s.car;prepWalls(walls);
- const onRoad=c.y>=490&&c.y<=584,throttle=Math.min(1,Math.hypot(dx,dy));
+ const onRoad=roadAt(c.x,c.y),throttle=Math.min(1,Math.hypot(dx,dy));
  const active=throttle>.12,heading=active?Math.atan2(dy,dx):c.ang;
  const diff=wrap(heading-c.ang);
  const reverse=active&&Math.abs(diff)>2.35;
@@ -80,7 +80,7 @@ function makeField(goal,walls) {
   const cur=queue[first++];
   for(const d of directions){
    const next=cur+d;
-   if(navOpen[next]&&depth[next]<0){depth[next]=depth[cur]+1;queue[end++]=next}
+   if(navOpen[next]&&depth[next]<0&&(Math.abs(d)!==1||Math.floor(next/COLS)===Math.floor(cur/COLS))){depth[next]=depth[cur]+1;queue[end++]=next}
   }
  }
  if(navFields.size>=6)navFields.delete(navFields.keys().next().value);
@@ -88,13 +88,14 @@ function makeField(goal,walls) {
 }
 function chase(z,target,speed,dt,walls){
  if(clearPath(z,target,walls)){steer(z,target.x-z.x,target.y-z.y,speed,dt,walls);return}
+ if(!oldMark(z.x,z.y)||!oldMark(target.x,target.y)){steer(z,target.x-z.x,target.y-z.y,speed,dt,walls);return}
  prepWalls(walls);
  const depth=makeField(cellAt(target.x,target.y),walls);
  if(!depth)return;
  const from=cellAt(z.x,z.y);let next=-1;
  for(const d of directions){
   const n=from+d;
-  if(depth[n]>=0&&(depth[from]<0||depth[n]<depth[from])&&(next<0||depth[n]<depth[next])&&clearPath(z,center(n),walls))next=n;
+  if((Math.abs(d)!==1||Math.floor(n/COLS)===Math.floor(from/COLS))&&depth[n]>=0&&(depth[from]<0||depth[n]<depth[from])&&(next<0||depth[n]<depth[next])&&clearPath(z,center(n),walls))next=n;
  }
  if(next>=0){const p=center(next);steer(z,p.x-z.x,p.y-z.y,speed,dt,walls)}
 }

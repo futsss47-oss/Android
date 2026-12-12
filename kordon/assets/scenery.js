@@ -1,11 +1,11 @@
 "use strict";
 function riverScene(){
- rect(g,2235,0,154,H,"#787957");rect(g,2240,0,144,H,"#446b69");
- const water=g.createLinearGradient(2240,0,2384,0);water.addColorStop(0,"#809585");water.addColorStop(.24,"#456d70");water.addColorStop(.6,"#34595f");water.addColorStop(1,"#779283");rect(g,2240,0,144,H,water);
- for(let i=0;i<900;i++){const x=2242+rand()*138,y=rand()*H;line(g,x,y,x+1+rand()*2,y+2+rand()*6,"#d1d9bf35",.7)}
+ rect(g,2235,0,154,LEG_H,"#787957");rect(g,2240,0,144,LEG_H,"#446b69");
+ const water=g.createLinearGradient(2240,0,2384,0);water.addColorStop(0,"#809585");water.addColorStop(.24,"#456d70");water.addColorStop(.6,"#34595f");water.addColorStop(1,"#779283");rect(g,2240,0,144,LEG_H,water);
+ for(let i=0;i<900;i++){const x=2242+rand()*138,y=rand()*LEG_H;line(g,x,y,x+1+rand()*2,y+2+rand()*6,"#d1d9bf35",.7)}
  rect(g,2230,495,164,76,texture("asphalt",.40));for(const y of [491,572]){rect(g,2233,y,157,4,"#9ea098");for(let x=2234;x<2388;x+=17)rect(g,x,y-1,2.4,6,"#525957")}
  for(let x=2232;x<2392;x+=4)rect(g,x,873,3.8,22,x%8?"#8f7658":"#9d8769");
- for(let i=0;i<5;i++){scrap(1735+i*21,437+(i%2)*12,i%3)}
+ for(let i=0;i<5;i++){scrap(g,1735+i*21,437+(i%2)*12,i%3)}
  path([[2401,875],[2490,827],[2570,666],[2700,558]],15);
  path([[2179,884],[2110,803],[2164,657],[2166,590]],15);
 }
@@ -26,7 +26,7 @@ function renderDistrict(){
  if(s.chapter>=4)figure(sites.home.x,sites.home.y,1,true,-2);
  if(s.ending)figure(sites.radio.x+14,sites.radio.y,2,true,-2);
  if(s.chapter===5)figure(sites.clinic.x,sites.clinic.y,2,true,-2);
- if(s.companion&&!s.drive&&s.hidden<0)figure(s.companion.x,s.companion.y,s.companion.ang||0,true,-2);
+
 }
 function roomView(i){
  const b=buildings[i],ex=roomExit(i),sh=roomShelf(i);
@@ -37,11 +37,41 @@ function roomView(i){
  label(sh.x,sh.y-17,s.looted.includes(i)?"Стеллаж":"Припасы");label(ex.x,ex.y+9,"Выход");
 }
 function journalMap(){
- const c=$("map"),m=c.getContext("2d"),sx=c.width/W,sy=c.height/H;
- m.save();m.fillStyle="#37443a";m.fillRect(0,0,c.width,c.height);m.scale(sx,sy);
- m.fillStyle="#5c8b91";m.fillRect(2240,0,144,H);m.fillStyle="#ab9c75";m.fillRect(0,505,W,56);
- m.fillStyle="#decba0";for(const b of buildings)m.fillRect(b.x,b.y,b.w,b.h);
- m.restore();m.font="10px system-ui";m.fillStyle="#eee3ba";
- for(const [t,x,y] of [["Посёлок",130,210],["Ферма",1180,120],["АТП",1700,220],["Мост",2100,670],["Настил",2080,1020],["Лодка",2420,995],["Насосная",2490,265],["Больница",3060,150]])m.fillText(t,x*sx,y*sy);
- for(const [p,col] of [[route()[0],"#ffbf57"],[s.p,"#bff8e1"]]){m.beginPath();m.arc(p.x*sx,p.y*sy,3,0,Math.PI*2);m.fillStyle=col;m.fill()}
+ const c=$("map"),m=c.getContext("2d");m.clearRect(0,0,c.width,c.height);
+ const extent=mapLocal?1875:W,a=mapLocal?s.p.x-extent/2:MIN,b=mapLocal?s.p.y-extent/2:MIN;
+ const q=Math.min(c.width,c.height)/extent,ox=(c.width-extent*q)*.5,oy=(c.height-extent*q)*.5;
+ mapGeometry={a,b,q,ox,oy};$("waypointClear").disabled=!s.waypoint;
+ const X=x=>ox+(x-a)*q,Y=y=>oy+(y-b)*q;
+ rect(m,0,0,c.width,c.height,"#141f1b");
+ rect(m,ox,oy,extent*q,extent*q,"#323d2d");
+ m.save();m.beginPath();m.rect(ox,oy,extent*q,extent*q);m.clip();
+ const swatch=mapLocal?135:1800;
+ for(let yy=Math.floor(b/swatch)*swatch;yy<b+extent;yy+=swatch)
+ for(let xx=Math.floor(a/swatch)*swatch;xx<a+extent;xx+=swatch){
+  const k=biomeAt(xx+swatch*.5,yy+swatch*.5);
+  rect(m,X(xx),Y(yy),swatch*q+.5,swatch*q+.5,k==="woods"?"#344739":k==="field"||k==="farm"?"#575841":"#485345");
+ }
+ for(let yy=Math.floor(b/2400)*2400;yy<b+extent;yy+=2400)line(m,ox,Y(yy),ox+extent*q,Y(yy),"#d5c29329");
+ for(let xx=Math.floor(a/2400)*2400;xx<a+extent;xx+=2400)line(m,X(xx),oy,X(xx),oy+extent*q,"#d5c29329");
+ for(let i=0;i<roadY.length;i++)line(m,ox,Y(roadY[i]),ox+extent*q,Y(roadY[i]),i%2?"#a29773":"#d4bd86",mapLocal?2:i%2?1:1.6);
+ for(let i=0;i<roadX.length;i++)line(m,X(roadX[i]),oy,X(roadX[i]),oy+extent*q,i%2?"#a29773":"#d4bd86",mapLocal?2:i%2?1:1.6);
+ m.beginPath();for(let i=0;i<=100;i++){const y=b+extent*i/100,x=X(streamX(y));if(i)m.lineTo(x,Y(y));else m.moveTo(x,Y(y))}m.strokeStyle="#6a9c9b";m.lineWidth=mapLocal?7:2;m.stroke();
+ for(const x of buildings){if(mapLocal)rect(m,X(x.x),Y(x.y),x.w*q,x.h*q,"#d7c6a4");}
+ for(const [x,y,name,type] of REGIONS){
+  oval(m,X(x),Y(y),mapLocal?3:2.1,mapLocal?3:2.1,type==="mill"?"#d28e5e":type==="woods"?"#8db576":"#f2cf8a");
+  if(mapLocal||["Каменка","Карьер","Лесопилка","Элеватор","Кедровый кордон","Дальнее село"].includes(name)){
+   m.font=mapLocal?"19px system-ui":"19px system-ui";m.fillStyle="#ede1bf";
+   const xx=X(x),ww=m.measureText(name).width;const tx=xx+ww+8>ox+extent*q?xx-ww-7:xx+7;
+   m.fillText(name,Math.max(ox+2,tx),Math.max(oy+19,Y(y)-5));
+  }
+ }
+ oval(m,X(1270),Y(260),3,3,"#ffd582");
+ if(!s.openWorld){const p=route()[0];oval(m,X(p.x),Y(p.y),4,4,"#eeae60");}
+ if(s.waypoint){const x=X(s.waypoint.x),y=Y(s.waypoint.y);line(m,X(s.p.x),Y(s.p.y),x,y,"#e7c5766e",1);oval(m,x,y,6,6,"#372521");oval(m,x,y,3.8,3.8,"#f1a86f");}
+ m.save();m.translate(X(s.p.x),Y(s.p.y));m.rotate(s.p.ang);oval(m,0,0,11,11,"#213a35");oval(m,0,0,8.5,8.5,"#f8f2d5");
+ poly(m,[[7,0],[-4,-4],[-2,0],[-4,4]],"#278477");m.restore();m.restore();
+ m.font="11px system-ui";m.fillStyle="#dbcca7";m.fillText("СЕВЕР ↑",12,20);m.fillText(mapLocal?"156 м":"4,1 × 4,1 км",12,c.height-16);
+ m.fillStyle="#a5ccbb";m.fillText(Math.floor(s.p.x/UNIT)+" / "+Math.floor(s.p.y/UNIT)+" м",c.width-102,c.height-16);
+ const len=(mapLocal?50:1000)*UNIT*q;
+ line(m,12,c.height-30,12+len,c.height-30,"#e2cb92",2);
 }
