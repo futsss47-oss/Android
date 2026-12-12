@@ -80,6 +80,11 @@ internal object VpnCommands {
   return if (high < 1) null else candidates.singleOrNull { usages[it.packageName] == high }
  }
 
+ fun statedDirection(raw: String): Boolean? {
+  val first = key(raw).removePrefix("дипсик ").removePrefix("пожалуйста ").substringBefore(' ')
+  return when (first) { in on -> true; in off -> false; else -> null }
+ }
+
  fun numberedChoice(raw: String): Int? {
   val s = key(raw).replace(Regex("""^(?:дай|выбери|включи|подключи|номер)\s+"""), "")
    .replace(Regex("""\s+(?:вариант|впн|vpn)$"""), "")
@@ -98,7 +103,7 @@ internal object VpnCommands {
 /** Local snapshot of choices already presented to the user, not a new provider search. */
 internal data class VpnChoiceOffer(val enable: Boolean, val choices: List<VpnCandidate>, val scope: VoiceTurnScope) {
  fun resolve(raw: String, now: Long): VpnCommand? {
-  if (now >= scope.until) return null
+  if (now >= scope.until || VpnCommands.statedDirection(raw)?.let { it != enable } == true) return null
   val input = raw.trim().replace(Regex("""^(?:включи|подключи|выключи|отключи|выбери|через)\s+""", RegexOption.IGNORE_CASE), "")
   val index = VpnCommands.numberedChoice(raw)
   val item = if (index != null) choices.getOrNull(index - 1) else VpnCommands.targetMatches(input, choices).singleOrNull()

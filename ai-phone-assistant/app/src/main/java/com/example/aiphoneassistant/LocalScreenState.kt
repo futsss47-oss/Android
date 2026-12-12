@@ -36,13 +36,20 @@ internal object LocalScreenState {
  private val privateLabels = Regex("""(?:^| )(?:код подтверждения|одноразовый код|pin код|пароль|password|passcode|one time code|verification code|cvv|cvc)(?: |$)""")
  private val adLabels = Regex("""(?:^| )(?:реклама|закрыть рекламу|пропустить рекламу|закрыть предложение|спецпредложение|промо|рекламный материал|спонсорский материал|спонсировано|закрыть баннер|advertisement|sponsored|promoted|skip ad|close ad)(?: |$)""")
  private val adView = Regex("""(?:^|[_.:/])(?:ad|ads|promo|interstitial|advertisement)(?:[_.:/]|$)""")
- fun isSearchLabel(raw: String) = ScreenCommand.key(raw) in searchLabels
+ private val ozonSearchLabels = setOf("искать на ozon", "искать на озоне", "поиск на ozon", "поиск на озоне",
+  "искать в ozon", "искать в озоне")
+ fun isSearchLabel(raw: String) = ScreenCommand.key(raw) in searchLabels + ozonSearchLabels ||
+  VisualIconMatcher.fromCommand(ScreenCommand.key(raw)) == VisualIconMatcher.Icon.SEARCH
+ fun navigationKey(packageName: String, raw: String): String {
+  val label = ScreenCommand.key(raw)
+  return if (packageName == "ru.ozon.app.android" && label in ozonSearchLabels) "поиск" else label
+ }
 
  fun id(node: AccessibilityNodeInfo) = LocalNodeId(node.windowId, node.hashCode(),
   if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null, node.viewIdResourceName,
   node.className?.toString().orEmpty())
 
- private fun safeLabel(raw: String) = ScreenCommand.key(raw) in readableNavigation &&
+ private fun safeLabel(raw: String, packageName: String) = navigationKey(packageName, raw) in readableNavigation &&
   ScreenCommand.isNavigationLabel(raw) && !DropdownCommand.blockingText(raw)
 
  private fun nodeBounds(node: AccessibilityNodeInfo) = Rect().apply(node::getBoundsInScreen)
@@ -58,7 +65,8 @@ internal object LocalScreenState {
  fun fieldNames(node: AccessibilityNodeInfo): List<String> {
   val linked = node.labeledBy
   return try { listOfNotNull(node.hintText, node.contentDescription, linked?.text)
-   .map { ScreenCommand.key(it.toString().take(150)) }.filter(String::isNotBlank).distinct() }
+   .map { navigationKey(node.packageName?.toString().orEmpty(), it.toString().take(150)) }
+   .filter(String::isNotBlank).distinct() }
   finally { linked?.recycle() }
  }
 
@@ -104,7 +112,7 @@ internal object LocalScreenState {
     val isClick = node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
     if (!editable && !node.isPassword && isClick && !bounds.isEmpty && frame.contains(bounds)) {
      if (buttons.size < 25) names.forEach { if (buttons.size < 25) buttons += it }
-     val allowed = names.firstOrNull(::safeLabel)
+     val allowed = names.firstOrNull { safeLabel(it, stamp.window.packageName) }
      if (allowed != null && names.all(ScreenCommand::isNavigationLabel) && available && !node.isCheckable)
       controls += LocalControl(identity, path, allowed, bounds)
     }
@@ -140,7 +148,7 @@ internal object LocalScreenState {
    }
    return node.refresh() && service.screenStamp() == proof.stamp && id(node) == chosen.id && nodeBounds(node) == chosen.bounds &&
     node.isEnabled && !node.isEditable && !node.isPassword && !node.isCheckable && node.isVisibleToUser &&
-    node.isClickable && readLabels(node).any { it == chosen.label && safeLabel(it) } &&
+    node.isClickable && readLabels(node).any { it == chosen.label && safeLabel(it, proof.stamp.window.packageName) } &&
     node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
   } finally { node.recycle() }
  }

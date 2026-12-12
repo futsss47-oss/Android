@@ -40,8 +40,9 @@ internal class DialogueRequest {
 
 object DeepSeekClient {
  internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
-  catalog: VoiceCatalog, cancellation: DialogueRequest? = null, alternatives: List<String> = emptyList()): VoicePlan {
-  return decodePlan(request(base, token, planInput(command, history, catalog, alternatives), cancellation), command, catalog)
+  catalog: VoiceCatalog, cancellation: DialogueRequest? = null, alternatives: List<String> = emptyList(),
+  afterSending: () -> Unit = {}): VoicePlan {
+  return decodePlan(request(base, token, planInput(command, history, catalog, alternatives), cancellation, afterSending), command, catalog)
  }
 
  internal fun planInput(command: String, history: List<DialogueTurn>, catalog: VoiceCatalog,
@@ -58,6 +59,8 @@ object DeepSeekClient {
    .put("vpn_control", true).put("draft_sequences", true).put("command_sequences", true).put("taxi_navigation", true)
    .put("screen_read", true).put("apps", apps).put("current", catalog.current ?: JSONObject.NULL)
   if (alternatives.isNotEmpty()) input.put("alternatives", JSONArray(alternatives.take(2).map { it.take(500) }))
+  CommandExpectations.required(command)?.let { input.put("required_plan", it.wire) }
+  input.put("plan_diagnostics", true)
   return input
  }
 
@@ -74,26 +77,33 @@ object DeepSeekClient {
   if (ScreenCommand.isDictationOnly(command) && action !in setOf("reply", "fill", "telegram_draft"))
    return VoicePlan("reply", null, "", "", "В этой команде запрошен ввод текста. Другие действия не выполняю.")
   require(action in setOf("open_app","click","fill","route","taxi","telegram_draft","reply","back","home","scroll_up","scroll_down","sequence","vpn_enable","vpn_disable"))
-  val app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
+  var app = if (obj.isNull("app_id")) null else (catalog.apps.getOrNull(obj.getInt("app_id"))
    ?: throw IllegalArgumentException("DeepSeek выбрал приложение, которого нет в списке."))
   val explicitVpn = VpnCommands.parse(command)
   val isVpnAction = action == "vpn_enable" || action == "vpn_disable"
   if (isVpnAction) {
    require(listOf("target", "value", "reply").all { obj.optString(it).isBlank() })
    val modelApp = app?.let { VpnCandidate(it.component.packageName, it.label) }
-   if (explicitVpn == null || !VpnCommands.matchesPlan(explicitVpn, action == "vpn_enable", modelApp)) {
-    val suggestion = if (action == "vpn_enable") "Включи VPN" else "Выключи VPN"
+   // A silently inserted Happ id is not provider authorization. Discard it; the local controller
+   // uses observed VPN state / offered choices, never the model's pick.
+   val trustedProvider = if (explicitVpn != null && explicitVpn.app == null && modelApp?.packageName in VpnCommands.happPackages) null else modelApp
+   if (explicitVpn == null || !VpnCommands.matchesPlan(explicitVpn, action == "vpn_enable", trustedProvider)) {
+    val suggestion = explicitVpn?.let { direction ->
+     if (direction.enable) "Скажи «Включи VPN»." else "Скажи «Выключи VPN»."
+    } ?: "Уточни, включить или выключить VPN."
     return VoicePlan("reply", null, "", "",
-     "Похоже, речь про VPN. Скажи «$suggestion» и назови приложение, если нужно. Пока ничего не меняю.")
+     "$suggestion Если важно, назови приложение. Пока ничего не меняю.")
    }
+   if (trustedProvider == null) app = null
   } else if (explicitVpn != null) {
-   // Older Workers do not know VPN actions. Keep the explicit request, without using a mismatching plan.
-   if (!obj.optBoolean("vpn_control")) return VoicePlan("vpn_legacy", null, "", "", "")
-   val explanation = obj.optString("reply").trim().take(500)
-   return VoicePlan("reply", null, "", "", explanation.ifBlank {
-    "DeepSeek не вернул действие VPN. Ничего не переключаю."
-   })
+   // A model reply is not observed VPN state or authorization to fall back to a switch.
+   if (action != "reply" && !obj.optBoolean("vpn_control")) return VoicePlan("vpn_legacy", null, "", "", "")
+   return VoicePlan("reply", null, "", "",
+    "VPN не переключал. Если команда верна, нажми «Выполнить без ИИ».")
   }
+  val trip = TripAppIdentity.explicitPackage(command)
+  if (trip != null && action in setOf("open_app", "sequence", "click", "fill"))
+   require(app?.component?.packageName == trip) { "DeepSeek выбрал не Trip.com. Ничего не открываю." }
   val namedShop = PlannedShopIdentity.explicitPackage(command)
   if (action in setOf("open_app", "sequence", "click", "fill") && namedShop != null) {
    require(app?.component?.packageName == namedShop) {
@@ -145,10 +155,26 @@ object DeepSeekClient {
     VoiceStep(if (kind == "search_2gis") "map_search" else kind, label, query)
    }
   } else emptyList()
-  return VoicePlan(action, app, target, value, reply, steps)
+  if (app?.component?.packageName in VpnCommands.happPackages && (action == "click" &&
+   (VpnCommands.exactLabel(target, true) || VpnCommands.exactLabel(target, false)) ||
+   steps.any { it.action == "click" && (VpnCommands.exactLabel(it.target, true) || VpnCommands.exactLabel(it.target, false)) }))
+   return VoicePlan("reply", null, "", "", "Для Happ назови направление и VPN: «включи VPN» или «выключи VPN».")
+  val required = CommandExpectations.required(command)
+  if (required != null && action == "reply") {
+   val question = reply.takeIf { it.endsWith("?") &&
+    !Regex("""(?:вв[её]л|выполнил|открыл|наш[её]л|нажал|заказал)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+   val diagnostic = PlanDiagnostics.known(obj.optString("diagnostic"))
+   return VoicePlan("reply", null, "", "", "Действий не выполнял. " +
+    (question ?: "DeepSeek не вернул исполнимый план. Уточни команду."), diagnostic = diagnostic)
+  }
+  if (required != null && !required.complete(action, target, value, steps))
+   return VoicePlan("reply", null, "", "", "DeepSeek пропустил часть команды. Ничего не открывал и не вводил.",
+    diagnostic = "plan_incomplete")
+  return VoicePlan(action, app, target, value, reply, steps, diagnostic = PlanDiagnostics.known(obj.optString("diagnostic")))
  }
 
- private fun request(base: String, token: String, input: JSONObject, cancellation: DialogueRequest?): JSONObject {
+ private fun request(base: String, token: String, input: JSONObject, cancellation: DialogueRequest?,
+  afterSending: () -> Unit = {}): JSONObject {
   val uri = android.net.Uri.parse(base.trim())
   require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.encodedAuthority?.contains("@") != true && uri.query == null && uri.fragment == null) { "Нужен HTTPS-адрес сервера" }
   require(token.isNotBlank()) { "Введите токен доступа к серверу" }
@@ -166,9 +192,10 @@ object DeepSeekClient {
    cancellation?.attach(connection)
    val payload = input.toString().toByteArray(Charsets.UTF_8)
    connection.outputStream.use { it.write(payload) }
+   afterSending()
    val status = connection.responseCode
    if (status != 200) {
-    val code = if (status == 429 || status == 502) runCatching {
+    val code = if (status in setOf(400, 429, 502)) runCatching {
      connection.errorStream?.bufferedReader()?.use { reader ->
       val buffer = CharArray(512)
       val read = reader.read(buffer)
@@ -176,6 +203,13 @@ object DeepSeekClient {
      }.orEmpty()
     }.getOrDefault("") else ""
     throw IllegalStateException(when (status) {
+    400 -> when (code) {
+     "invalid_command" -> "Worker отклонил текст команды: допустимо от 1 до 500 символов (400)."
+     "invalid_apps" -> "Worker отклонил список приложений (400)."
+     "invalid_history" -> "Worker отклонил историю диалога (400)."
+     "invalid_alternatives" -> "Worker отклонил варианты распознавания (400)."
+     else -> "Worker отклонил данные команды (400)."
+    }
     401 -> "Worker отклонил токен доступа (401)"
     404 -> "По этому адресу нет маршрута /command (404)"
     429 -> "DeepSeek ограничил частоту запросов. Повтори команду чуть позже (429)."
@@ -222,6 +256,7 @@ internal object PlannedShopIdentity {
   packageName != null && explicitPackage(command) == packageName
 
  fun explicitPackage(command: String): String? {
+  CommandExpectations.shopSearch(command)?.let { return aliases[ScreenCommand.key(it.app)] }
   val namedButtonApp = runCatching { ScreenCommand.parse(command, allowCurrent = true)?.app }.getOrNull()
   val namedLaunch = ScreenCommand.launchTarget(command)?.split(nextAction, limit = 2)?.firstOrNull()
   val namedSearch = search.matchEntire(command.trim().trimEnd('.', '?', '!'))?.groupValues?.getOrNull(1)
@@ -236,7 +271,7 @@ internal data class VoiceStep(val action: String, val target: String, val value:
 internal data class VoicePlan(
  val action: String, val app: PhoneActions.InstalledApp?, val target: String,
  val value: String, val reply: String, val steps: List<VoiceStep> = emptyList(),
- val screenGuard: VoiceScreenGuard? = null
+ val screenGuard: VoiceScreenGuard? = null, val diagnostic: String? = null
 ) {
  fun draft(): AiAction = AiAction("telegram_draft", target, value)
 }

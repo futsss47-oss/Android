@@ -92,6 +92,7 @@ class MainActivity : Activity() {
    text = "DeepSeek получает текст команды и названия приложений. Скриншоты не отправляются."
   })
   addButton("Выполнить через DeepSeek") { askDeepSeek() }
+  addButton("Проверить план DeepSeek без действий") { previewDeepSeek() }
   addButton("Выполнить без ИИ") { runCommand(command.text.toString()) }
   addButton("Диктовать текст") { recognizeSpeech(speechRequest) }
   addButton("Сравнить распознавание") {
@@ -144,7 +145,9 @@ class MainActivity : Activity() {
   val status = DialogueService.lastStatus
   if (status.isNotEmpty()) {
    val heard = DialogueService.lastRecognized
-   result.text = if (heard.isBlank()) status else "Ты: $heard\n$status"
+   val planning = DialogueService.lastPlanningStatus
+   result.text = if (heard.isBlank()) status else "Ты: $heard\n" +
+    (if (planning.isNotBlank()) "$planning\n" else "") + status
   }
   val proposal = service?.pending
   draft.visibility = if (proposal?.action == "telegram_draft") android.view.View.VISIBLE else android.view.View.GONE
@@ -231,10 +234,59 @@ class MainActivity : Activity() {
   recognizeSpeech(aiSpeechRequest)
  }
 
+ private fun previewDeepSeek() {
+  if (aiBusy || deviceBusy || listening) return
+  if (DialogueService.instance != null) {
+   result.text = "Останови голосовой диалог, чтобы проверить введённый текст отдельно."
+   return
+  }
+  val text = command.text.toString().trim()
+  if (text.isEmpty() || text.length > 500) {
+   result.text = "Не отправлено: введи команду длиной от 1 до 500 символов."
+   return
+  }
+  val request = ++requestId
+  val initial = PhoneAccessibilityService.instance?.foregroundWindow()
+  val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
+  val url = prefs.getString("url", "").orEmpty()
+  val token = prefs.getString("token", "").orEmpty()
+  val sent = java.util.concurrent.atomic.AtomicBoolean(false)
+  aiBusy = true
+  result.text = "Текст: $text\nПроверяю план без действий…"
+  thread(name = "dry-run-deepseek") {
+   val answer = runCatching {
+    val catalog = if (ScreenReadRequest.allowsRemoteClassification(text)) VoiceCatalog(emptyList(), null)
+     else actions.voiceCatalog(initial, text)
+    actions.validateSpecialAppTarget(text, DeepSeekClient.plan(url, token, text, emptyList(), catalog,
+     afterSending = { sent.set(true) }))
+   }
+   runOnUiThread {
+    if (isFinishing || isDestroyed || request != requestId) return@runOnUiThread
+    aiBusy = false
+    val phase = if (sent.get()) "Текст передан Worker DeepSeek." else "Текст не передан Worker."
+    result.text = "Текст: $text\n$phase\n" + answer.fold(PlanDiagnostics::describe) { error ->
+     "План не получен или отклонён: ${PlanDiagnostics.failure(error)}"
+    } + "\nПроверка: ничего не выполнено."
+   }
+  }
+ }
+
  private fun askDeepSeek() {
   if (aiBusy || deviceBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
+  if (text.length > 500) { result.text = "Не отправлено: команда длиннее 500 символов."; return }
+  actions.tripHotelPlan(text)?.let { local ->
+   val message = runCatching {
+    when (local.action) {
+     "shanghai_hotels" -> actions.openShanghaiHotels()
+     "reply" -> local.reply
+     else -> { actions.executeVoice(local) { result.text = "Локально: $it" }; null }
+    }
+   }.getOrElse { "Не удалось открыть Trip.com. ${it.message.orEmpty()}" }
+   if (message != null) result.text = "Локально: $message"
+   return
+  }
   if (runDeviceCommand(text, allowLocalVpn = false)) return
   when (val special = actions.specialAppLaunch(text)) {
    PhoneActions.SpecialAppLaunch.Unhandled -> Unit
@@ -279,7 +331,7 @@ class MainActivity : Activity() {
       .takeIf { it.action == "read_screen" }
     }.getOrNull() ?: readMode?.let { VoicePlan("read_screen", null, it.wire, "", "") }
      ?: VoicePlan("reply", null, "", "", "Уточни, что прочитать на экране.")
-    val plan = actions.rememberedLaunch(text) ?:
+    val plan = actions.rememberedLaunch(text)?.takeIf { CommandExpectations.required(text) == null } ?:
      DeepSeekClient.plan(url, token, text, emptyList(), actions.voiceCatalog(commandWindow, text))
     actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(text, plan), commandWindow)
    }
@@ -304,7 +356,11 @@ class MainActivity : Activity() {
      } else if (plan.action == "telegram_draft") {
       showDraft(plan.draft()) { result.text = "Черновик передан в Telegram. Сообщение не отправлено." }
      } else {
-      actions.executeVoice(plan) { reply -> if (!isDestroyed) result.text = "Ты: $text\nDeepSeek: $reply" }
+      val summary = PlanDiagnostics.describe(plan)
+      if (plan.action == "reply") result.text = "Ты: $text\nDeepSeek: $summary"
+      else actions.executeVoice(plan) { reply ->
+       if (!isDestroyed) result.text = "Ты: $text\nПлан DeepSeek:\n$summary\nРезультат: $reply"
+      }
      }
     } catch (error: Exception) { result.text = "Ты: $text\nНе удалось выполнить. ${error.message.orEmpty()}" }
    }

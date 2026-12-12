@@ -29,6 +29,8 @@ class DialogueService : Service() {
   internal var observer: (() -> Unit)? = null
   internal var lastRecognized = ""
    private set
+  internal var lastPlanningStatus = ""
+   private set
   internal var lastVosk = ""
    private set
   internal var lastGiga = ""
@@ -126,6 +128,7 @@ class DialogueService : Service() {
  private var recentAddress: SpokenAddress? = null
  private data class DeferredDraft(val remaining: VoicePlan, val scope: VoiceTurnScope)
  private val deferredDraft = VoiceOneShot<DeferredDraft>()
+ private val tripCity = VoiceOneShot<VoiceTurnScope>()
  private val screenButtons = VoiceOneShot<ScreenButtonOffer>()
  internal var pendingPlan: VoicePlan? = null
   private set
@@ -142,6 +145,7 @@ class DialogueService : Service() {
   } else if (intent?.action == START && !active) {
    val session = ++sessionGeneration
    lastRecognized = ""
+   lastPlanningStatus = ""
    lastVosk = ""
    lastGiga = ""
    recognitionModelStatus = ""
@@ -377,7 +381,8 @@ class DialogueService : Service() {
   }
   lastVosk = first.orEmpty().take(500)
   lastGiga = gigaText.orEmpty().take(500)
-  lastRecognized = text.take(500)
+  lastRecognized = text
+  lastPlanningStatus = "Обработка на телефоне. DeepSeek ещё не вызван."
   if (triedGiga) recognitionModelStatus = if (gigaText == null) "Vosk: GigaAM не ответила" else "GigaAM v4"
   if (DialogueControls.isStop(text)) {
    finish("Диалог завершён")
@@ -412,6 +417,16 @@ class DialogueService : Service() {
   fun actualWindow() = PhoneAccessibilityService.instance?.foregroundWindow()
   fun live(scope: VoiceTurnScope) = scope.allows(commandWindow, actualWindow(), SystemClock.uptimeMillis())
   fun openChoiceScope() = VoiceTurnScope(actualWindow(), SystemClock.uptimeMillis() + VoiceTurnScope.TTL)
+  val lastTripQuestion = tripCity.take()
+  val namedCity = if (lastTripQuestion != null && live(lastTripQuestion)) TripAppIdentity.cityAnswer(text) else null
+  if (namedCity != null) {
+   val next = actions.tripHotelPlan("Найди отель в $namedCity на Trip.com")
+   if (next != null) {
+    vpn.cancel()
+    propose(text, next)
+    return
+   }
+  }
   if (VoiceFollowUp.continuation(text)) {
    vpn.cancel()
    val plan = interrupted?.remaining
@@ -518,25 +533,27 @@ class DialogueService : Service() {
   val previousRequest = history.getOrNull(history.lastIndex - 1)?.takeIf { it.role == "user" }?.content
   val resolved = if (previousQuestion != null && previousRequest != null)
    ScreenCommand.clarifyChoice(text, previousRequest, previousQuestion) else null
-  val hotelRequest = if (resolved != null) previousRequest.orEmpty() else text
-  val hotelProvider = resolved?.substringBefore(" Исходная задача:") ?: text
-  if (ScreenCommand.isShanghaiHotelRequest(hotelRequest) && ScreenCommand.namesTripCom(hotelProvider)) {
-   propose(text, VoicePlan("shanghai_hotels", null, "", "", ""))
+  actions.tripHotelPlan(text)?.let { local ->
+   if (local.action == "reply" && TripAppIdentity.destination(text) == null)
+    tripCity.offer(openChoiceScope())
+   propose(text, local)
    return
   }
-  when (val app = actions.specialAppLaunch(resolved ?: text,
-   if (resolved == null) recognized.drop(1) else emptyList())) {
+  val requiredSteps = CommandExpectations.required(resolved ?: text)
+  val special = if (requiredSteps == null) actions.specialAppLaunch(resolved ?: text,
+   if (resolved == null) recognized.drop(1) else emptyList()) else PhoneActions.SpecialAppLaunch.Unhandled
+  when (val app = special) {
    PhoneActions.SpecialAppLaunch.Unhandled -> Unit
    is PhoneActions.SpecialAppLaunch.Open -> { propose(text, app.plan); return }
    is PhoneActions.SpecialAppLaunch.Message -> { respond(text, app.text); return }
   }
-  val rememberedApp = actions.rememberedLaunch(resolved ?: text)
+  val rememberedApp = if (requiredSteps == null) actions.rememberedLaunch(resolved ?: text) else null
   if (rememberedApp != null) {
    propose(text, rememberedApp)
    return
   }
   val alias = ScreenCommand.launchTarget(text)
-  if (alias != null) {
+  if (alias != null && requiredSteps == null) {
    val candidates = actions.spokenAppCandidates(alias)
    val remembered = AssistantMemory(this).get(MemoryKind.APPS, alias)
    val preferred = candidates.singleOrNull { it.component.flattenToString() == remembered }
@@ -570,6 +587,12 @@ class DialogueService : Service() {
    }
    return
   }
+  if ((resolved ?: text).length > 500) {
+   lastPlanningStatus = "Не отправлено: больше 500 символов."
+   speak("Сократи команду. Ничего не выполнял.")
+   return
+  }
+  lastPlanningStatus = "Подготовил текст для отправки."
   update("DeepSeek разбирает команду…")
   val prefs = getSharedPreferences("ai_proxy", MODE_PRIVATE)
   val url = prefs.getString("url", "").orEmpty()
@@ -582,15 +605,22 @@ class DialogueService : Service() {
    val result = runCatching {
     val catalog = actions.voiceCatalog(commandWindow, resolved ?: text, if (resolved == null) recognized.drop(1) else emptyList())
     val plan = DeepSeekClient.plan(url, token, resolved ?: text, context, catalog, request,
-     alternatives = if (resolved == null) recognized.drop(1) else emptyList())
+     alternatives = if (resolved == null) recognized.drop(1) else emptyList(), afterSending = {
+      main.post {
+       if (active && activeRequest === request) {
+        lastPlanningStatus = "Текст передан Worker DeepSeek."
+        update(lastStatus)
+       }
+      }
+     })
     actions.bindVoiceToScreen(text, actions.validateSpecialAppTarget(resolved ?: text, plan), commandWindow)
    }
    main.post {
     if (!active || activeRequest !== request) return@post
     activeRequest = null
     main.removeCallbacks(requestDeadline)
-    result.fold({ propose(text, it) }, {
-     speak("Ошибка DeepSeek. ${it.message.orEmpty()}")
+    result.fold({ propose(text, it, fromModel = true) }, {
+     speak("План DeepSeek не получен или отклонён. ${PlanDiagnostics.failure(it)}")
     })
    }
   }
@@ -618,7 +648,14 @@ class DialogueService : Service() {
   main.postDelayed(limit, 4_500L)
   thread(name = "screen-intent") {
    val classified = runCatching {
-    DeepSeekClient.plan(url, token, text, emptyList(), VoiceCatalog(emptyList(), null), request)
+    DeepSeekClient.plan(url, token, text, emptyList(), VoiceCatalog(emptyList(), null), request, afterSending = {
+     main.post {
+      if (active && activeRequest === request) {
+       lastPlanningStatus = "Фраза передана Worker; данные экрана остаются на телефоне."
+       update(lastStatus)
+      }
+     }
+    })
      .takeIf { it.action == "read_screen" }?.target?.let(ScreenReadMode::fromWire)
    }.getOrNull()
    main.post {
@@ -684,7 +721,9 @@ class DialogueService : Service() {
   catch (_: Exception) { complete("Android не разрешил выполнить команду.") }
  }
 
- private fun propose(text: String, plan: VoicePlan, trustedAddress: Boolean = false) {
+ private fun propose(text: String, plan: VoicePlan, trustedAddress: Boolean = false, fromModel: Boolean = false) {
+  lastPlanningStatus = if (fromModel) "Worker DeepSeek: ответ получен.\n${PlanDiagnostics.describe(plan)}"
+   else "Локальная обработка: DeepSeek не вызывался."
   pendingText = text
   when (plan.action) {
    "vpn_enable", "vpn_disable", "vpn_legacy" -> {
@@ -860,6 +899,7 @@ class DialogueService : Service() {
   mapChoice = null
   recentAddress = null
   deferredDraft.clear()
+  tripCity.clear()
   screenButtons.clear()
   actionGeneration++
   recognitionGeneration++

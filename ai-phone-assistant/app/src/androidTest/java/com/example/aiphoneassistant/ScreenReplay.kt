@@ -49,6 +49,33 @@ internal object ScreenReplay {
   // Starting instrumentation may force-stop the target and its already enabled service.
   // Bring the target back to foreground, then change the test-only setting to trigger a fresh bind.
   onShell("am start -W -n $target/com.example.aiphoneassistant.MainActivity")
+  check(waitFor {
+   val root = ui.rootInActiveWindow ?: return@waitFor false
+   try {
+    val items = root.findAccessibilityNodeInfosByText("Проверить план DeepSeek без действий")
+    try { items.any { it.text?.toString() == "Проверить план DeepSeek без действий" } }
+    finally { items.forEach { it.recycle() } }
+   } finally { root.recycle() }
+  }) { "Text-only diagnostic button is not available in MainActivity" }
+  check(waitFor {
+   val root = ui.rootInActiveWindow ?: return@waitFor false
+   try {
+    val buttons = root.findAccessibilityNodeInfosByText("Проверить план DeepSeek без действий")
+    try {
+     buttons.singleOrNull { it.text?.toString() == "Проверить план DeepSeek без действий" }
+      ?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+    } finally { buttons.forEach { it.recycle() } }
+   } finally { root.recycle() }
+  }) { "The real dry-run button could not be tapped" }
+  check(waitFor {
+   val root = ui.rootInActiveWindow ?: return@waitFor false
+   try {
+    val results = root.findAccessibilityNodeInfosByText("Не отправлено: введи команду")
+    try { root.packageName?.toString() == target && results.any { it.text?.toString()?.contains("Не отправлено") == true } }
+    finally { results.forEach { it.recycle() } }
+   } finally { root.recycle() }
+  }) { "Empty dry-run unexpectedly left MainActivity or failed to report the input check" }
+  report("text_only_plan_blank_no_dispatch")
   onShell("settings put secure accessibility_enabled 0")
   onShell("settings delete secure enabled_accessibility_services")
   SystemClock.sleep(900)
@@ -248,8 +275,18 @@ internal object ScreenReplay {
    val finished = CountDownLatch(1)
    var message = ""
    var deferral = false
-   val chain = VoicePlan("sequence", fixtureApp, "", "", "", listOf(
-    VoiceStep("open_app", "", ""), VoiceStep("click", "Поиск", ""), VoiceStep("fill", "Поиск", "чай")))
+   val text = "Открой Replay QA, нажми Поиск и введи чай"
+   val original = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
+   val catalog = actions.voiceCatalog(original, text)
+   val id = catalog.apps.indexOf(fixtureApp)
+   check(id >= 0)
+   val partial = DeepSeekClient.decodePlan(JSONObject("""{"protocol":2,"action":"open_app","app_id":$id}"""), text, catalog)
+   check(partial.action == "reply" && partial.diagnostic == "plan_incomplete" && marker() == "$mode:none")
+   val decoded = DeepSeekClient.decodePlan(JSONObject("""{"protocol":2,"action":"sequence","app_id":$id,"steps":[
+    {"action":"open_app"},{"action":"click","target":"Поиск"},{"action":"fill","target":"Поиск","value":"чай"}]}"""),
+    text, catalog)
+   check(decoded.steps.map { it.action } == listOf("open_app", "click", "fill"))
+   val chain = actions.bindVoiceToScreen(text, decoded, original)
    test.runOnMainSync {
     actions.executeVoice(chain, onDraftDeferred = { _, _ -> deferral = true }) { result ->
      message = result
@@ -266,6 +303,8 @@ internal object ScreenReplay {
   verifySearch("search_old", "clicks=1;writes=0", false)
   verifySearch("search_advert", "clicks=1;writes=0", false)
   verifySearch("search_late", "clicks=1;writes=1;value=чай", true)
+  outcomes += "full_text_plan_no_partial_dispatch"
+  report("full_text_plan_no_partial_dispatch")
   return outcomes.joinToString(", ")
  }
 }

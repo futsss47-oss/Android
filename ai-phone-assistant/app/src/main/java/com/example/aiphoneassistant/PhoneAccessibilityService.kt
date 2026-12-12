@@ -60,7 +60,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   beforeVerifiedClick: (() -> Boolean)? = null) {
   require(ScreenCommand.isNavigationLabel(label)) { "Это действие нужно выполнить вручную." }
   cancelClick()
-  val expected = ScreenCommand.key(label)
+  val expected = LocalScreenState.navigationKey(targetPackage, label)
   val firstOption = DropdownCommand.isFirst(expected)
   val addressOption = TaxiAddressMatch.isAddressCommand(label) ||
    (targetPackage in addressApps && TaxiAddressMatch.isAddressLabel(label))
@@ -211,7 +211,7 @@ class PhoneAccessibilityService : AccessibilityService() {
   if (!isCurrent()) return
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
-  val keys = labels.map(ScreenCommand::key).toSet()
+  val keys = labels.map { LocalScreenState.navigationKey(targetPackage, it) }.toSet()
   val destinationKeys = if (taxi) keys + ScreenCommand.taxiDestinationFields else keys
   val started = android.os.SystemClock.elapsedRealtime()
   val deadline = started + if (mapRoute || taxi) 9500 else 6000
@@ -817,7 +817,7 @@ class PhoneAccessibilityService : AccessibilityService() {
    if (node.isEditable && !node.isPassword && node.isEnabled &&
     (node.inputType and android.text.InputType.TYPE_MASK_CLASS) in setOf(android.text.InputType.TYPE_NULL, android.text.InputType.TYPE_CLASS_TEXT) &&
     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } &&
-    (names.any { ScreenCommand.key(it) in labels } || (allowFocused && node.isFocused && names.isEmpty())) &&
+    (names.any { LocalScreenState.navigationKey(targetPackage, it) in labels } || (allowFocused && node.isFocused && names.isEmpty())) &&
     names.all(ScreenCommand::isDraftField) && (!taxi || names.none {
      ScreenCommand.key(it) in setOf("точка посадки", "откуда", "адрес подачи", "место посадки")
     })
@@ -896,7 +896,7 @@ class PhoneAccessibilityService : AccessibilityService() {
      if (++visited > 500 || depth > 30) { incomplete = true; return }
      if (node.packageName?.toString() != targetPackage) return
      val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription).any {
-      it != null && ScreenCommand.key(it.toString()) == label
+      it != null && LocalScreenState.navigationKey(targetPackage, it.toString()) == label
      }
      if (named) {
       var button: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)

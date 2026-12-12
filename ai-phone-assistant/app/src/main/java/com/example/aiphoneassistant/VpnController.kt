@@ -35,7 +35,8 @@ internal class VpnController(context: Context) {
   val offer = pending ?: return null
   val now = SystemClock.uptimeMillis()
   val result = offer.resolve(raw, now)
-  if (result != null || now >= offer.scope.until) pending = null
+  if (result != null || now >= offer.scope.until || VpnCommands.statedDirection(raw)?.let { it != offer.enable } == true)
+   pending = null
   return result
  }
 
@@ -43,7 +44,8 @@ internal class VpnController(context: Context) {
   val offer = pending ?: return null
   val now = SystemClock.uptimeMillis()
   val result = offer.resolveVoice(raw, spokenOn, nowVisible, now)
-  if (result != null || !offer.scope.allows(spokenOn, nowVisible, now)) pending = null
+  if (result != null || !offer.scope.allows(spokenOn, nowVisible, now) ||
+   VpnCommands.statedDirection(raw)?.let { it != offer.enable } == true) pending = null
   return result
  }
 
@@ -175,7 +177,7 @@ internal class VpnController(context: Context) {
      ownObservedConnection = null
      reply("Нажал отключение в ${target.label}; Android больше не показывает активный VPN.")
     } else if (now >= buttonClickedAt + 9_000) {
-     reply("Нажал кнопку в ${target.label}, но Android не подтвердил изменение VPN. Проверь экран: если появилось системное разрешение, реши вручную.")
+     reply("Была одна попытка команды в ${target.label}; Android не подтвердил изменение VPN. Проверь экран: если появилось системное разрешение, реши вручную.")
     } else handler.postDelayed(poll, 300)
     return@Runnable
    }
@@ -196,8 +198,12 @@ internal class VpnController(context: Context) {
          if (fresh != null && fresh.packageName?.toString() == pkg && fresh.windowId == root.windowId) {
           val next = uniqueToggle(fresh, pkg, command.enable)
           try {
-           if (next != null && next == button && next.refresh() && safeToggle(next, command.enable) &&
-            next.performAction(AccessibilityNodeInfo.ACTION_CLICK)) clickedAt = now
+           if (next != null && next == button && next.refresh() && safeToggle(next, command.enable)) {
+            // Android can dispatch an action despite a false or exceptional acknowledgement.
+            // Observe once; never send a second toggle after any attempt.
+            clickedAt = now
+            runCatching { next.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+           }
           } finally { next?.recycle() }
          }
         } finally { fresh?.recycle() }

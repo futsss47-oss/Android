@@ -18,7 +18,7 @@ fun main() {
  check(parse(off.replace("app_id\":0", "app_id\":1")).action == "reply")
  check(parse(off, "не выключай VPN через Happ").action == "reply")
  check(parse(off, "как выключить VPN через Happ").action == "reply")
- check(parse("""{"protocol":2,"action":"reply","reply":"Не понял, что отключить"}""").action == "vpn_legacy")
+ check(parse("""{"protocol":2,"action":"reply","reply":"Не понял, что отключить"}""").action == "reply")
  check(parse("""{"protocol":2,"vpn_control":true,"action":"reply","reply":"Уточни"}""").action == "reply")
  val chain = """{"protocol":2,"action":"sequence","app_id":2,"steps":[{"action":"open_app"},
   {"action":"click","target":"Поиск"},{"action":"fill","target":"Поиск","value":"пылесос"}]}"""
@@ -51,6 +51,9 @@ fun main() {
  check(PlannedShopIdentity.explicitlyTargets(shopSearch, wb.component.packageName))
  check(!PlannedShopIdentity.explicitlyTargets(shopSearch, ozon.component.packageName))
  check(!PlannedShopIdentity.explicitlyTargets(draftOnly, wb.component.packageName))
- check(parse("""{"protocol":2,"action":"click","app_id":3,"target":"Поиск"}""", shopSearch).app == wb)
- println("31 Android plan checks: VPN, drafts, named-shop identity, dictated value and foreground")
+ check(parse("""{"protocol":2,"action":"click","app_id":3,"target":"Поиск"}""", shopSearch).diagnostic == "plan_incomplete")
+ val completeShop = """{"protocol":2,"action":"sequence","app_id":3,"steps":[{"action":"open_app"},
+  {"action":"click","target":"Поиск"},{"action":"fill","target":"Поиск","value":"чай"}]}"""
+ check(parse(completeShop, shopSearch).app == wb)
+ println("32 Android plan checks: VPN, drafts, named-shop identity, dictated value and foreground")
 }

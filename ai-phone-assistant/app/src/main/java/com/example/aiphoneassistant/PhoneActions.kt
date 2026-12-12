@@ -46,10 +46,14 @@ class PhoneActions(private val context: Context) {
 
  internal fun installedApps(): List<InstalledApp> {
   val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-  return packageManager.queryIntentActivities(launcher, 0).map {
+  val visible = packageManager.queryIntentActivities(launcher, 0).map {
    InstalledApp(it.loadLabel(packageManager).toString().trim(),
     ComponentName(it.activityInfo.packageName, it.activityInfo.name))
-  }.distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
+  }
+  val trip = if (visible.none { it.component.packageName == TripAppIdentity.PACKAGE })
+   runCatching { packageManager.getLaunchIntentForPackage(TripAppIdentity.PACKAGE)?.component }
+    .getOrNull()?.takeIf { it.packageName == TripAppIdentity.PACKAGE }?.let { InstalledApp("Trip.com", it) } else null
+  return (visible + listOfNotNull(trip)).distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
  }
 
  internal fun voiceCatalog(origin: VoiceScreenWindow?, command: String, alternatives: List<String> = emptyList()): VoiceCatalog {
@@ -81,6 +85,7 @@ class PhoneActions(private val context: Context) {
     }
    }
    PlannedShopIdentity.explicitPackage(text)?.let { rank(it, 120 - penalty) }
+   TripAppIdentity.explicitPackage(text)?.let { rank(it, 125 - penalty) }
    ScreenCommand.namedMap(text)?.let { rank(it, 120 - penalty) }
    val key = ScreenCommand.key(text)
    if (ScreenCommand.taxiAddress(text) != null || " $key ".contains(" такси ")) {
@@ -140,6 +145,11 @@ class PhoneActions(private val context: Context) {
  /** Strict checks are local; ambiguous aliases are never sent to the generic model resolver. */
  internal fun specialAppLaunch(text: String, alternatives: List<String> = emptyList()): SpecialAppLaunch {
   val name = ScreenCommand.launchTarget(text) ?: return SpecialAppLaunch.Unhandled
+  if (TripAppIdentity.name(name)) {
+   val official = canonicalApp(installedApps(), TripAppIdentity.PACKAGE)
+   return if (official != null) SpecialAppLaunch.Open(VoicePlan("open_app", official, "", "", ""))
+    else SpecialAppLaunch.Message("Android не показал точку запуска официального Trip.com. Проверь приложение вручную.")
+  }
   val alternativeNames = alternatives.mapNotNull(ScreenCommand::launchTarget)
   if (alternativeNames.isNotEmpty() && HappAppIdentity.conflictingAlternatives(listOf(name) + alternativeNames,
    installedApps().map { it.component.packageName }.toSet()))
@@ -172,6 +182,7 @@ class PhoneActions(private val context: Context) {
  }
 
  internal fun rememberedLaunch(text: String): VoicePlan? {
+  if (TripAppIdentity.explicitPackage(text) != null) return null
   val alias = ScreenCommand.launchTarget(text) ?: return null
   when (val result = specialAppResult(alias)) {
    is SpecialAppLaunch.Open -> return result.plan
@@ -207,7 +218,8 @@ class PhoneActions(private val context: Context) {
   if (plan.action !in setOf("click", "fill", "sequence")) return plan
   val selected = plan.app?.component?.packageName
   // Reuse the decoder's strict shop identity rules for explicit search phrasing ("найди ... на Wildberries").
-  if (PlannedShopIdentity.explicitlyTargets(text, selected)) return plan
+  if (PlannedShopIdentity.explicitlyTargets(text, selected) ||
+   (selected == TripAppIdentity.PACKAGE && TripAppIdentity.explicitPackage(text) == selected)) return plan
   val explicitName = screen?.app?.takeIf(String::isNotBlank)
    ?: ScreenCommand.launchTarget(text)?.split(compoundAction, limit = 2)?.firstOrNull()?.trim()
   val namedPackages = explicitName?.let { name ->
@@ -272,7 +284,7 @@ class PhoneActions(private val context: Context) {
          val tree = LocalScreenState.capture(service)
          if (tree == null || tree.stamp.window.packageName != pkg || tree.adOrModal || tree.privateText) false
          else {
-          val fieldLabel = ScreenCommand.key(fill.target)
+          val fieldLabel = LocalScreenState.navigationKey(pkg, fill.target)
           val existing = tree.edits.filter { fieldLabel in it.hint }.map { it.id }.toSet()
           armedSearch = (index + 1) to SearchTransition(tree, existing)
           true
@@ -330,6 +342,13 @@ class PhoneActions(private val context: Context) {
     launcher.launchApp(app)
     callback("Открываю «${app.label}».")
    }
+   "trip_open" -> {
+    val app = requireNotNull(selected)
+    require(app.component.packageName == TripAppIdentity.PACKAGE)
+    val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(accessibility))
+    launcher.launchApp(app)
+    callback("Отправил запрос на открытие Trip.com. Поиск по городу «${plan.value}» не выполнен: введи город в приложении. Ничего не бронировал.")
+   }
    "click" -> {
     val app = requireNotNull(selected)
     require(ScreenCommand.isNavigationLabel(plan.target)) { "Эту кнопку нужно нажать вручную." }
@@ -380,16 +399,28 @@ class PhoneActions(private val context: Context) {
   }
  }
 
+ internal fun tripHotelPlan(raw: String): VoicePlan? {
+  if (!TripAppIdentity.explicitHotel(raw)) return null
+  if (ScreenCommand.isShanghaiHotelRequest(raw)) return VoicePlan("shanghai_hotels", null, "", "", "")
+  val city = TripAppIdentity.destination(raw)
+  if (city == null) return VoicePlan("reply", null, "", "", "В каком городе искать отель в Trip.com?")
+  val selected = canonicalApp(installedApps(), TripAppIdentity.PACKAGE)
+   ?: return VoicePlan("reply", null, "", "", "Android не показал точку запуска официального Trip.com. Открой его вручную; ничего не бронировал.")
+  return VoicePlan("trip_open", selected, "", city, "")
+ }
+
  internal fun openShanghaiHotels(): String {
   val link = Uri.parse("https://ru.trip.com/hotels/shanghai-hotels-list-2/")
   val open = Intent(Intent.ACTION_VIEW, link)
   val launcher = if (context is android.app.Activity) this else PhoneActions(requireService(PhoneAccessibilityService.instance))
   return try {
-   launcher.startActivity(Intent(open).setPackage("ctrip.english"))
-   "Открываю отели Шанхая в Trip.com."
+   launcher.startActivity(Intent(open).setPackage(TripAppIdentity.PACKAGE))
+   "Передал Trip.com ссылку на список отелей Шанхая. Результаты не проверял и ничего не бронировал."
   } catch (_: android.content.ActivityNotFoundException) {
-   launcher.startActivity(open)
-   "Открываю страницу отелей Шанхая на Trip.com."
+   val app = canonicalApp(installedApps(), TripAppIdentity.PACKAGE)
+    ?: return "Android не показал точку запуска официального Trip.com. Браузер не открывал."
+   launcher.launchApp(app)
+   "Отправил запрос на открытие Trip.com. Прямой вход в отели Шанхая не поддержан на этом устройстве; выбери город вручную."
   }
  }
 
@@ -415,6 +446,7 @@ class PhoneActions(private val context: Context) {
 
  internal fun appMatches(name: String): List<InstalledApp> {
   val apps = installedApps()
+  if (TripAppIdentity.name(name)) return listOfNotNull(canonicalApp(apps, TripAppIdentity.PACKAGE))
   when (val decision = specialAppDecision(name, apps)) {
    is HappAppIdentity.Decision.Open -> return listOfNotNull(canonicalApp(apps, decision.packageName))
    HappAppIdentity.Decision.Unhandled -> Unit
