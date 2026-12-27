@@ -134,8 +134,9 @@ public final class ReplayFixtureActivity extends Activity {
                     return super.performAccessibilityAction(action, args);
                 }
                 @Override protected void onDraw(Canvas canvas) {
-                    super.onDraw(canvas);
-                    if (!vision) return;
+                    if (!vision) { super.onDraw(canvas); return; }
+                    // Keep the glyph patch independent of the emulator theme, tint, focus and elevation.
+                    canvas.drawColor(Color.WHITE);
                     Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                     p.setColor(Color.BLACK);
                     if (ocr) {
@@ -152,8 +153,13 @@ public final class ReplayFixtureActivity extends Activity {
                 }
             };
             button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            if (vision) button.setBackgroundColor(Color.WHITE);
-            else button.setText("Поиск");
+            if (vision) {
+                button.setStateListAnimator(null);
+                button.setElevation(0f);
+                button.setClipToOutline(false);
+                button.setBackground(null);
+                button.setForeground(null);
+            } else button.setText("Поиск");
             button.setOnClickListener(v -> {
                 if (surface != group) return;
                 report("clicks=" + (++searchClicks));

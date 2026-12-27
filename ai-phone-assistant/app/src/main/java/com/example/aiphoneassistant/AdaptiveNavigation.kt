@@ -153,7 +153,11 @@ internal class AdaptiveNavigation(
       .getOrDefault(NavigationDispatch.UNCERTAIN)
      handleDispatch(before,target.label,dispatch)
     } else if (hit != null && proof != null) {
-     scan(before,
+     // Android limits the frequency of accessibility screenshots. Even a very fast planner
+     // must take a genuinely new frame, not reuse pixels or treat a throttled capture as proof.
+     main.postDelayed({
+      if (!current()) return@postDelayed
+      scan(before,
       failed = { finish("Не удалось повторно подтвердить значок или текст. Нажатия не было.") },
       changed = { recover(before) },
       success = { again ->
@@ -166,6 +170,7 @@ internal class AdaptiveNavigation(
        }.getOrDefault(NavigationDispatch.UNCERTAIN)
        handleDispatch(before,target.label,dispatch)
       })
+     }, 400)
     } else finish("Доказательство выбранной кнопки потеряно. Нажатия не было.")
    }
   }

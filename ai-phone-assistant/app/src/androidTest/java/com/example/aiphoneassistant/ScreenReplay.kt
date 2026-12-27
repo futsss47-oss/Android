@@ -326,6 +326,34 @@ internal object ScreenReplay {
   verifyLocalWorkflow("search_late","clicks=1;writes=1;value=чай",true)
   fun verifyAdaptive(mode: String, vision: Boolean, expected: String, expectedCalls: Int) {
    launch(mode)
+   if (mode == "adaptive_icon") {
+    val pixelsDone = CountDownLatch(1)
+    var pixelEvidence = "no callback"
+    test.runOnMainSync {
+     val service = checkNotNull(PhoneAccessibilityService.instance)
+     val snapshot = checkNotNull(VisibleScreen.snapshot(service))
+     check(snapshot.buttons.size == 1) { "Visual fixture needs one unlabeled actionable button, got ${snapshot.buttons}" }
+     ScreenOcr.capture(service,snapshot.windowId,{ true },
+      work = { bitmap ->
+       val hit = VisibleScreen.findIcons(bitmap,snapshot).singleOrNull()
+       if (hit?.icon == VisualIconMatcher.Icon.SEARCH) "search"
+       else {
+        val area = snapshot.buttons.single()
+        val x = area.left - snapshot.bounds.left
+        val y = area.top - snapshot.bounds.top
+        val values = if (x >= 0 && y >= 0 && x + area.width() <= bitmap.width && y + area.height() <= bitmap.height)
+         IntArray(area.width() * area.height()).also { bitmap.getPixels(it,0,area.width(),x,y,area.width(),area.height()) }
+        else intArrayOf()
+        "no SEARCH hit; frame=${snapshot.bounds}, button=$area, bitmap=${bitmap.width}x${bitmap.height}, " +
+         "dark=${values.count { it and 255 < 70 }}, bright=${values.count { it and 255 > 230 }}"
+       }
+      },
+      failed = { pixelEvidence = "Android did not return fixture frame"; pixelsDone.countDown() },
+      done = { pixelEvidence = it; pixelsDone.countDown() })
+    }
+    check(pixelsDone.await(5,TimeUnit.SECONDS) && pixelEvidence == "search") { pixelEvidence }
+    SystemClock.sleep(450)
+   }
    val outcome = CountDownLatch(1)
    val calls = java.util.concurrent.atomic.AtomicInteger()
    var summary = ""
