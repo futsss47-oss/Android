@@ -1,0 +1,26 @@
+package com.example.aiphoneassistant
+
+fun main() {
+ val commands = mapOf(
+  "Открой поиск" to "Поиск", "Нажми «Search»" to "Поиск", "Открой каталог товаров" to "Каталог",
+  "Фильтры" to "Фильтры", "Пожалуйста, открой фильтры товаров!" to "Фильтры",
+  "Перейди в меню" to "Меню", "Открой сортировку" to "Сортировка", "Настройки" to "Настройки"
+ )
+ for ((input, expected) in commands) check(NavigationGoal.destinationForTask(input) == expected) { input }
+ for (input in listOf("Открой фильтры и сортировку", "Оплати", "Нажми купить", "Не нажми поиск",
+  "Нажми поиск?", "Открой поиск в Озоне", "Покажи где поиск", "Введи нажми настройки",
+  "Открой настройки и выключи сеть", "Нажми фильтр за 500", "Нажми Поиск, затем оплати")) {
+  check(NavigationGoal.destinationForTask(input) == null && NavigationGoal.voice(input) == null) { input }
+ }
+ check(NavigationGoal.voice("Открой настройки") == null)
+ check(NavigationGoal.voice("Открой здесь настройки") == NavigationGoal.VoiceTarget("Настройки", false))
+ check(NavigationGoal.voice("Дипсик, нажми кнопку поиск") == NavigationGoal.VoiceTarget("Поиск", false))
+ check(NavigationGoal.voice("Подсвети фильтры") == NavigationGoal.VoiceTarget("Фильтры", true))
+ check(NavigationGoal.voice("Покажи здесь сортировку") == NavigationGoal.VoiceTarget("Сортировка", true))
+ check(NavigationGoal.voice("Нажми «Меню» на этом экране") == NavigationGoal.VoiceTarget("Меню", false))
+ check(NavigationGoal.voice("Нажми первую") == null)
+ check(NavigationGoal.controlKey("Фильтр") == NavigationGoal.controlKey("Filters"))
+ check(NavigationGoal.controlKey("Искать") == NavigationGoal.controlKey("Search"))
+ check(DialogueStandby.wakeCommand("Дипсик, подсвети каталог") == "подсвети каталог")
+ println("NAVIGATION_GOALS_OK: exact targets, local voice, aliases and refusals")
+}

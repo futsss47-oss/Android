@@ -380,9 +380,15 @@ internal object ScreenReplay {
    val calls = java.util.concurrent.atomic.AtomicInteger()
    var summary = ""
    var task: AdaptiveNavigation? = null
+   val goal = when (mode) {
+    "adaptive_replan" -> "Открой раздел сохранённого"
+    "goal_route", "adaptive_ocr", "goal_missing" -> "Открой фильтры товаров"
+    else -> "Открой поиск"
+   }
    test.runOnMainSync {
-    task = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,"Открой поиск",
-     vision,{}, { summary = it; outcome.countDown() },planForReplay = { prompt,_ ->
+    task = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,goal,
+     vision,{}, { summary = it; outcome.countDown() }, allowPlanner = mode !in setOf("goal_missing", "goal_direct"),
+     planForReplay = { prompt,_ ->
       val step = calls.incrementAndGet()
       val label = when {
        mode == "adaptive_replan" && step == 1 -> {
@@ -394,10 +400,9 @@ internal object ScreenReplay {
         check("Фильтры" in prompt && "Поиск" !in prompt.substringAfter("навигации:"))
         "Фильтры"
        }
-       mode == "adaptive_ocr" && step == 1 -> {
-        check("Фильтры" in prompt)
-        check("ФИЛЬТРЫ" !in prompt && "RESULT=" !in prompt)
-        "Фильтры"
+       mode == "goal_route" && step == 1 -> {
+        check("Меню" in prompt && "RESULT=" !in prompt)
+        "Меню"
        }
        step == 1 -> {
         check("Поиск" in prompt)
@@ -419,15 +424,23 @@ internal object ScreenReplay {
     "Adaptive $mode marker=${marker()}, calls=${calls.get()}, summary=$summary"
    }
    if (mode == "adaptive_uncertain") check(summary.contains("не подтвердил нажатие")) { summary }
+   if (mode in setOf("adaptive_icon", "adaptive_ocr", "goal_direct", "goal_route"))
+    check("Переход завершён" in summary) { summary }
+   if (mode == "goal_missing") check("DeepSeek не вызывался" in summary) { summary }
+   if (mode == "goal_ambiguous") check("Несколько кнопок" in summary) { summary }
    outcomes += mode
    report(mode)
   }
   verifyAdaptive("adaptive_replan",false,"clicks=1",3)
-  verifyAdaptive("adaptive_uncertain",false,"clicks=1",1)
-  verifyAdaptive("adaptive_icon",true,"clicks=1",2)
-  verifyAdaptive("adaptive_ocr",true,"clicks=1",2)
+  verifyAdaptive("adaptive_uncertain",false,"clicks=1",0)
+  verifyAdaptive("adaptive_icon",true,"clicks=1",0)
+  verifyAdaptive("adaptive_ocr",true,"clicks=1",0)
   verifyAdaptive("adaptive_icon_duplicates",true,"none",0)
   verifyAdaptive("adaptive_icon_secure",true,"none",0)
+  verifyAdaptive("goal_direct",false,"clicks=1",0)
+  verifyAdaptive("goal_route",false,"clicks=2",1)
+  verifyAdaptive("goal_missing",false,"none",0)
+  verifyAdaptive("goal_ambiguous",false,"none",0)
   launch("unique")
   val pending = CountDownLatch(1)
   val release = CountDownLatch(1)
@@ -435,8 +448,8 @@ internal object ScreenReplay {
   var cancelledTask: AdaptiveNavigation? = null
   var cancellation = ""
   test.runOnMainSync {
-   cancelledTask = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,"Открой поиск",
-    false,{}, { cancellation = it },planForReplay = { _,_ ->
+   cancelledTask = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,"Открой фильтры",
+    false,{}, { cancellation = it },allowPlanner = true,planForReplay = { _,_ ->
      pending.countDown()
      release.await(5,TimeUnit.SECONDS)
      callbackReturned.countDown()
@@ -452,6 +465,35 @@ internal object ScreenReplay {
   check(marker() == "unique:none" && cancellation.contains("остановлена")) { "Cancelled task acted: ${marker()}" }
   outcomes += "adaptive_cancel_pending"
   report("adaptive_cancel_pending")
+  fun verifyVoice(name: String, mode: String, command: String, expected: String, phrase: String) {
+   launch(mode)
+   val completed = CountDownLatch(1)
+   var message = ""
+   test.runOnMainSync {
+    val service = checkNotNull(PhoneAccessibilityService.instance)
+    val stamp = checkNotNull(service.screenStamp())
+    val atSpeech = if (name == "voice_stale") stamp.copy(screenRevision = stamp.screenRevision - 1) else stamp
+    LocalScreenReader.byName(service, atSpeech, checkNotNull(NavigationGoal.voice(command)), { true }) {
+     message = it
+     completed.countDown()
+    }
+   }
+   check(completed.await(7, TimeUnit.SECONDS) && marker() == "$mode:$expected" && phrase in message) {
+    "Voice navigation failed in $name: ${marker()}, $message"
+   }
+   report(name)
+   outcomes += name
+  }
+  verifyVoice("voice_local","goal_direct","Нажми поиск","clicks=1","подтверждён")
+  verifyVoice("voice_no_transition","unique","Открой здесь поиск","primary","не подтвердилось")
+  verifyVoice("voice_stale","unique","Нажми поиск","none","изменился")
+  verifyVoice("voice_duplicate","goal_ambiguous","Нажми поиск","none","несколько")
+  verifyVoice("voice_checkout","controls_checkout","Нажми поиск","none","недоступно")
+  verifyVoice("voice_guide","unique","Подсвети поиск","none","Выделил")
+  val missing = checkNotNull(actions.localWorkflow("Выполни сценарий Несуществующий сценарий Replay QA"))
+  check(missing.steps.isEmpty() && missing.error?.contains("Нет такого сценария") == true)
+  report("missing_recipe_local")
+  outcomes += "missing_recipe_local"
   return outcomes.joinToString(", ")
  }
 }

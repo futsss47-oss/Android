@@ -425,6 +425,21 @@ class DialogueService : Service() {
   val lastAddress = recentAddress.also { recentAddress = null }
   val interrupted = deferredDraft.take()
   val offeredButtons = screenButtons.take()
+  val direct = NavigationGoal.voice(text)
+  if (direct != null || ScreenCommand.key(text).startsWith("подсвети ")) {
+   vpn.cancel()
+   tripCity.clear()
+   lastPlanningStatus = "Локальная навигация. DeepSeek не вызывался."
+   val service = PhoneAccessibilityService.instance
+   if (direct == null) {
+    speak("Можно подсветить поиск, фильтры, сортировку, меню, каталог или настройки.", localOnly = true)
+   } else if (service == null || commandScreen == null) {
+    speak("Нет доступа к текущему окну. Проверь службу управления экраном.", localOnly = true)
+   } else runDeviceCommand("Проверяю кнопку «${direct.label}»…", localOnly = true) { current, done ->
+    LocalScreenReader.byName(service, commandScreen, direct, current, done)
+   }
+   return
+  }
   val screenOrdinal = ScreenReadRequest.screenOrdinal(text)
   if (offeredButtons != null && screenOrdinal != null) {
    vpn.cancel()
@@ -739,7 +754,7 @@ class DialogueService : Service() {
   }
  }
 
- private fun runDeviceCommand(progress: String, timeoutMs: Long = 20_000L,
+ private fun runDeviceCommand(progress: String, timeoutMs: Long = 20_000L, localOnly: Boolean = false,
   action: (isCurrent: () -> Boolean, done: (String) -> Unit) -> Unit) {
   val generation = ++actionGeneration
   val current = { active && generation == actionGeneration }
@@ -748,7 +763,7 @@ class DialogueService : Service() {
     actionGeneration++
     vpn.cancel()
     PhoneAccessibilityService.instance?.cancelClick()
-    speak("Не удалось подтвердить результат вовремя.")
+    speak("Не удалось подтвердить результат вовремя.", localOnly)
    }
   }
   update(progress)
@@ -758,7 +773,7 @@ class DialogueService : Service() {
    main.removeCallbacks(timer)
    actionGeneration++
    // Device status and installed VPN choices stay out of DeepSeek's dialogue history.
-   speak(message)
+   speak(message, localOnly)
   }
   try { action(current, ::complete) }
   catch (_: Exception) { complete("Android не разрешил выполнить команду.") }

@@ -17,12 +17,15 @@ internal class AdaptiveNavigation(
  private val allowLocalVision: Boolean,
  private val progress: (String) -> Unit,
  private val done: (String) -> Unit,
+ private val allowPlanner: Boolean,
  private val planForReplay: ((String, DialogueRequest) -> VoicePlan)? = null
 ) {
  private data class VisionProof(val icons: VisibleScreen.Snapshot, val text: VisibleScreen.Snapshot,
   val hits: List<ScreenOcr.NavigationHit>)
  private data class Target(val label: String, val named: LocalControl? = null, val visual: ScreenOcr.NavigationHit? = null)
  private val pkg = app.component.packageName
+ private val destination = NavigationGoal.destinationForTask(goal)
+ private val startedInGuideMode = service.guideOnly()
  private val main = Handler(Looper.getMainLooper())
  private var live = true
  private var request: DialogueRequest? = null
@@ -32,11 +35,6 @@ internal class AdaptiveNavigation(
  private var requests = 0
  private val deadline = SystemClock.elapsedRealtime() + 75_000
  private fun current() = live && PhoneAccessibilityService.instance === service && SystemClock.elapsedRealtime() < deadline
- private fun safe(tree: LocalScreenTree?) = tree != null && tree.stamp.window.packageName == pkg &&
-  !tree.privateText && !tree.adOrModal && !tree.actionSensitive
- private fun sameWindow(before: LocalScreenTree, fresh: LocalScreenTree?) = fresh != null && safe(fresh) &&
-  fresh.stamp.window == before.stamp.window && fresh.stamp.appRevision == before.stamp.appRevision && fresh.frame == before.frame
-
  fun cancel() { finish("Задача остановлена. Автоповтора нет.") }
  private fun finish(message: String) {
   if (!live) return
@@ -50,7 +48,10 @@ internal class AdaptiveNavigation(
   if (!ScreenCommand.isNavigationLabel(goal) || goal.length !in 3..240) {
    finish("Цель требует ручного действия или уточнения."); return
   }
-  if (DropdownCommand.blockedPackage(pkg)) { finish("Это приложение не допускает автономную навигацию."); return }
+  if (!allowPlanner && destination == null) {
+   finish("Для локального перехода назови одну кнопку навигации."); return
+  }
+  if (pkg == service.packageName || DropdownCommand.blockedPackage(pkg)) { finish("Это приложение не допускает автономную навигацию."); return }
   main.postDelayed({ finish("Лимит времени достигнут.") },75_000)
   runCatching { if (!service.isForeground(pkg)) PhoneActions(service).launchApp(app) }.onFailure {
    finish("Не удалось открыть приложение."); return
@@ -77,7 +78,7 @@ internal class AdaptiveNavigation(
    finish("Лимит переходов или запросов. Проверь текущий экран."); return
   }
   val before = LocalScreenState.capture(service)
-  if (before == null || !safe(before) || (expected != null && !LocalScreenState.sameActionable(expected,before))) {
+  if (before == null || !NavigationTransition.safe(before, pkg) || (expected != null && !LocalScreenState.sameActionable(expected,before))) {
    finish("Экран изменился, содержит чувствительные элементы или недоступен. Действия остановлены."); return
   }
   if (!visited.add(before.fingerprint)) { finish("Экран уже встречался. Не повторяю переход."); return }
@@ -118,13 +119,31 @@ internal class AdaptiveNavigation(
    })
  }
 
- private fun key(raw: String) = NavigationVisionLabels.key(LocalScreenState.navigationKey(pkg,raw))
+ private fun key(raw: String) = NavigationGoal.controlKey(LocalScreenState.navigationKey(pkg,raw))
 
  private fun plan(before: LocalScreenTree, proof: VisionProof?) {
   if (!current()) return
   val named = before.controls.map { Target(it.label,named = it) }
   val visual = proof?.hits.orEmpty().map { Target(it.label,visual = it) }
-  val unique = (named + visual).groupBy { key(it.label) }.values.mapNotNull { it.singleOrNull() }
+  val choices = (named + visual).groupBy { key(it.label) }
+  // Prefer an exact local destination even if a model is available. Do not select
+  // a different button to work around an ambiguous destination.
+  if (destination != null) {
+   if (destination == "Поиск" && before.edits.any { it.focused && it.hint.any(LocalScreenState::isSearchLabel) }) {
+    finish("Поле поиска уже в фокусе. Ничего не нажимал."); return
+   }
+   val matches = choices[key(destination)].orEmpty()
+   if (matches.size > 1) { finish("Несколько кнопок «$destination». Выбери нужную вручную."); return }
+   if (matches.size == 1) {
+    progress("Проверяю «$destination» на телефоне")
+    dispatch(before, proof, matches.single())
+    return
+   }
+  }
+  if (!allowPlanner) {
+   finish("Кнопка «$destination» недоступна на этом экране. DeepSeek не вызывался."); return
+  }
+  val unique = choices.values.mapNotNull { it.singleOrNull() }
    .filter { it.label.length <= 40 }.take(8)
   if (unique.isEmpty()) { finish("Однозначных безопасных кнопок нет. Проверь экран."); return }
   val prompt = ("Цель: $goal. На текущем экране видимы только разрешённые кнопки навигации: " +
@@ -151,34 +170,50 @@ internal class AdaptiveNavigation(
     }
     val target = unique.singleOrNull { key(it.label) == key(plan.target) }
     if (target == null) { finish("Модель не выбрала единственную предложенную кнопку. Нажатия не было."); return@post }
-    val control = target.named
-    val hit = target.visual
-    if (control != null) {
-     val dispatch = runCatching { LocalScreenState.dispatchNamed(service,before,control) }
-      .getOrDefault(NavigationDispatch.UNCERTAIN)
-     handleDispatch(before,target.label,dispatch)
-    } else if (hit != null && proof != null) {
-     // Android limits the frequency of accessibility screenshots. Even a very fast planner
-     // must take a genuinely new frame, not reuse pixels or treat a throttled capture as proof.
-     main.postDelayed({
-      if (!current()) return@postDelayed
-      scan(before,
-      failed = { finish("Не удалось повторно подтвердить значок или текст. Нажатия не было.") },
-      changed = { recover(before) },
-      success = { again ->
-       if (again != proof) { finish("Положение или вид кнопки изменились. Нажатия не было."); return@scan }
-       val boundsProof = if (hit.wide) proof.text else proof.icons
-       val dispatch = runCatching {
-        VisibleScreen.dispatchClick(service,boundsProof,hit.bounds) {
-         current() && LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(before,it) } == true
-        }
-       }.getOrDefault(NavigationDispatch.UNCERTAIN)
-       handleDispatch(before,target.label,dispatch)
-      })
-     }, 400)
-    } else finish("Доказательство выбранной кнопки потеряно. Нажатия не было.")
+    dispatch(before, proof, target)
    }
   }
+ }
+
+ private fun guide(before: LocalScreenTree, bounds: android.graphics.Rect, label: String): Boolean {
+  if (!startedInGuideMode && !service.guideOnly()) return false
+  if (LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(before, it) } != true)
+   finish("Экран изменился. Подсказка отменена.")
+  else if (service.highlightControl(bounds)) finish("Выделил «$label». Ничего не нажимал.")
+  else finish("Не удалось показать рамку. Ничего не нажимал.")
+  return true
+ }
+
+ private fun dispatch(before: LocalScreenTree, proof: VisionProof?, target: Target) {
+  if (!current()) return
+  val control = target.named
+  val hit = target.visual
+  if (control != null) {
+   if (guide(before, control.bounds, target.label)) return
+   val dispatch = runCatching { LocalScreenState.dispatchNamed(service,before,control) }
+    .getOrDefault(NavigationDispatch.UNCERTAIN)
+   handleDispatch(before,target.label,dispatch)
+  } else if (hit != null && proof != null) {
+   // Android limits the frequency of accessibility screenshots. Even a very fast planner
+   // must take a genuinely new frame, not reuse pixels or treat a throttled capture as proof.
+   main.postDelayed({
+    if (!current()) return@postDelayed
+    scan(before,
+    failed = { finish("Не удалось повторно подтвердить значок или текст. Нажатия не было.") },
+    changed = { recover(before) },
+    success = { again ->
+     if (again != proof) { finish("Положение или вид кнопки изменились. Нажатия не было."); return@scan }
+     if (guide(before, hit.bounds, target.label)) return@scan
+     val boundsProof = if (hit.wide) proof.text else proof.icons
+     val dispatch = runCatching {
+      VisibleScreen.dispatchClick(service,boundsProof,hit.bounds) {
+       current() && LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(before,it) } == true
+      }
+     }.getOrDefault(NavigationDispatch.UNCERTAIN)
+     handleDispatch(before,target.label,dispatch)
+    })
+   }, 400)
+  } else finish("Доказательство выбранной кнопки потеряно. Нажатия не было.")
  }
 
  private fun handleDispatch(before: LocalScreenTree,label: String,dispatch: NavigationDispatch) = when (dispatch) {
@@ -192,7 +227,7 @@ internal class AdaptiveNavigation(
   if (!current()) return
   val first = LocalScreenState.capture(service)
   if (first == null || !NavigationRecovery.canReplan(NavigationDispatch.NOT_DISPATCHED,replans,
-   sameWindow(before,first),before.fingerprint,first.fingerprint,visited)) {
+   NavigationTransition.sameWindow(before,first),before.fingerprint,first.fingerprint,visited)) {
    finish("Проверка кнопки не прошла. Безопасного нового экрана нет; ничего не повторяю."); return
   }
   replans++
@@ -200,37 +235,20 @@ internal class AdaptiveNavigation(
   main.postDelayed({
    if (!current()) return@postDelayed
    val again = LocalScreenState.capture(service)
-   if (again == null || !LocalScreenState.sameActionable(first,again) || !sameWindow(before,again)) {
+   if (again == null || !LocalScreenState.sameActionable(first,again) || !NavigationTransition.sameWindow(before,again)) {
     finish("Экран продолжает меняться. Нажатия не было.")
    } else observe(again)
   },350)
  }
 
- private fun waitForChange(before: LocalScreenTree,label: String) {
-  val until = SystemClock.elapsedRealtime() + 4_000
-  var previous: LocalScreenTree? = null
-  main.postDelayed(object : Runnable {
-   override fun run() {
-    if (!current()) { finish("Задача прекращена."); return }
-    val after = LocalScreenState.capture(service)
-    if (after == null || !sameWindow(before,after)) {
-     finish("После нажатия нет безопасного подтверждённого окна. Продолжение запрещено."); return
-    }
-    // A changed timer or image alone is not a transition. Require changed bounds/labels of
-    // controls or edits, or changed visible control names, and a stable second observation.
-    val transition = after.controls != before.controls || after.edits != before.edits ||
-     after.shownButtons != before.shownButtons
-    if (transition && after.fingerprint != before.fingerprint &&
-     previous?.let { LocalScreenState.sameActionable(it,after) } == true) {
-     reports += "${reports.size+1}. Переход «$label» подтверждён"
-     observe(after); return
-    }
-    previous = after
-    if (SystemClock.elapsedRealtime() >= until) {
-     finish("Нажатие передано, но изменение экрана не подтвердилось. Не повторяю."); return
-    }
-    main.postDelayed(this,200)
-   }
-  },250)
+ private fun waitForChange(before: LocalScreenTree, label: String) {
+  NavigationTransition.observe(service, main, before, ::current, ::finish) { after ->
+   reports += "${reports.size+1}. Переход по кнопке «$label» подтверждён"
+   // This is the last action requested. Never plan another click after it,
+   // even at the step limit or if the new screen has other allowed buttons.
+   if (destination != null && key(destination) == key(label)) {
+    finish("Переход завершён. Больше ничего не нажимаю.")
+   } else observe(after)
+  }
  }
 }

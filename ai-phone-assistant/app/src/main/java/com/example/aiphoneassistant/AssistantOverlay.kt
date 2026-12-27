@@ -58,7 +58,7 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   }
   text?.text=message.lineSequence().firstOrNull().orEmpty().take(100)
  }
- fun recordStatus(label:String,onFinish:()->Unit,onCancel:()->Unit):Boolean{
+ fun recordStatus(label:String,onFinish:()->Unit,onCancel:()->Unit,task:Boolean=false):Boolean{
   val manager=wm?:return false
   if(recordingPanel==null){
    val body=LinearLayout(service).apply{
@@ -71,7 +71,9 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
    fun action(label:String,callback:()->Unit){row.addView(Button(service).apply{
     text=label;textSize=12f;isAllCaps=false;minHeight=0;setOnClickListener{callback()}
    },LinearLayout.LayoutParams(0,dp(40),1f))}
-   action("Завершить",onFinish);action("Отмена",onCancel);body.addView(row)
+   if(task)action("Остановить",onCancel)
+   else {action("Завершить",onFinish);action("Отмена",onCancel)}
+   body.addView(row)
    val params=WindowManager.LayoutParams(dp(220),WindowManager.LayoutParams.WRAP_CONTENT,
     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -83,10 +85,10 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   return true
  }
  fun hideRecording(){recordingPanel?.let{runCatching{wm?.removeViewImmediate(it)}};recordingPanel=null;recordingStatus=null}
- fun highlight(bounds:Rect) {
+ fun highlight(bounds:Rect):Boolean {
   clearMark()
-  val manager=wm?:return
-  if(bounds.isEmpty)return
+  val manager=wm?:return false
+  if(bounds.isEmpty)return false
   val marker=View(service).apply { background=background(Color.TRANSPARENT,Color.rgb(115,255,190)) }
   val params=WindowManager.LayoutParams(bounds.width(),bounds.height(),WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -94,7 +96,9 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   if(runCatching{manager.addView(marker,params)}.isSuccess) {
    mark=marker;val token=++generation
    handler.postDelayed({if(token==generation)clearMark()},4_000)
+   return true
   }
+  return false
  }
  fun clearMark(){generation++;mark?.let{runCatching{wm?.removeViewImmediate(it)}};mark=null}
  fun hide(){clearMark();panel?.let {runCatching {wm?.removeViewImmediate(it)}};panel=null;text=null}

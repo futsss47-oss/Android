@@ -2,6 +2,8 @@ package com.example.aiphoneassistant
 
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 
 internal data class ScreenButtonOffer(
@@ -15,6 +17,52 @@ internal object LocalScreenReader {
  private const val MAX_CHOICES = 6
  private const val STALE = "Экран или список кнопок изменился. Спроси о кнопках ещё раз."
  private const val PRIVATE = "Это может быть защищённый экран. Текст и кнопки не озвучиваю."
+
+ /** A direct voice request is bound to the spoken-on window. No launching, OCR or planner. */
+ fun byName(service: PhoneAccessibilityService, spokenOn: LocalScreenStamp, target: NavigationGoal.VoiceTarget,
+  current: () -> Boolean, done: (String) -> Unit) {
+  if (!current()) return
+  val pkg = spokenOn.window.packageName
+  if (pkg == service.packageName || DropdownCommand.blockedPackage(pkg) || service.navigationBusy()) {
+   done("Открой нужное приложение и закончи другие задачи."); return
+  }
+  val tree = LocalScreenState.capture(service)
+  if (tree == null || tree.stamp != spokenOn) { done(STALE); return }
+  if (!NavigationTransition.safe(tree, pkg)) { done("На этом экране управление недоступно."); return }
+  val matches = tree.controls.filter {
+   NavigationGoal.controlKey(LocalScreenState.navigationKey(pkg, it.label)) == NavigationGoal.controlKey(target.label)
+  }
+  val chosen = matches.singleOrNull()
+  if (chosen == null) {
+   done(if (matches.isEmpty()) "Не вижу доступную кнопку «${target.label}»."
+    else "Кнопок «${target.label}» несколько. Спроси, какие кнопки на экране, и выбери по номеру.")
+   return
+  }
+  val guide = target.highlight || service.guideOnly()
+  val handler = Handler(Looper.getMainLooper())
+  fun active() = current() && PhoneAccessibilityService.instance === service && !service.navigationBusy()
+  handler.postDelayed({
+   if (!current()) return@postDelayed
+   if (!active() || LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(tree, it) &&
+     it.controls == tree.controls && it.edits == tree.edits } != true) {
+    done(STALE); return@postDelayed
+   }
+   if (guide || service.guideOnly()) {
+    done(if (service.highlightControl(chosen.bounds)) "Выделил «${target.label}». Ничего не нажимал."
+     else "Не удалось показать рамку. Ничего не нажимал.")
+    return@postDelayed
+   }
+   val dispatch = runCatching { LocalScreenState.dispatchNamed(service, tree, chosen) }
+    .getOrDefault(NavigationDispatch.UNCERTAIN)
+   when (dispatch) {
+    NavigationDispatch.NOT_DISPATCHED -> done(STALE)
+    NavigationDispatch.UNCERTAIN -> done("Нажатие не подтверждено. Повторять не буду.")
+    NavigationDispatch.DISPATCHED -> NavigationTransition.observe(service, handler, tree, ::active, done) {
+     done("Переход по кнопке «${target.label}» подтверждён.")
+    }
+   }
+  }, 180)
+ }
 
  fun read(service: PhoneAccessibilityService, expected: LocalScreenStamp?, mode: ScreenReadMode,
   current: () -> Boolean, done: (String, ScreenButtonOffer?) -> Unit) {
@@ -75,6 +123,10 @@ internal object LocalScreenReader {
   if (offer.named.isNotEmpty()) {
    val chosen = offer.named.getOrNull(index)
    if (chosen == null) { done("Такого номера в списке нет. Спроси о кнопках ещё раз."); return }
+   if (service.guideOnly()) {
+    done(if (service.highlightControl(chosen.bounds)) "Выделил выбранную кнопку." else "Не удалось показать рамку.")
+    return
+   }
    val clicked = runCatching { LocalScreenState.clickNamed(service, offer.tree, chosen) }.getOrDefault(false)
    done(if (clicked) "Нажал выбранную кнопку." else "Кнопку не удалось подтвердить. Автоматически не повторяю.")
    return
@@ -89,7 +141,9 @@ internal object LocalScreenReader {
    failed = { if (current()) done(STALE) },
    done = { again ->
     if (!checkLive() || again != offer.hits || VisibleScreen.snapshot(service) != visual) done(STALE)
-    else {
+    else if (service.guideOnly()) {
+     done(if (service.highlightControl(chosen.bounds)) "Выделил выбранный значок." else "Не удалось показать рамку.")
+    } else {
      val clicked = runCatching { VisibleScreen.tryClick(service, visual, chosen.bounds) }.getOrDefault(false)
      done(if (clicked) "Нажал выбранный значок." else "Значок не удалось подтвердить. Автоматически не повторяю.")
     }

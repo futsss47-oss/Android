@@ -185,6 +185,25 @@ public final class ReplayFixtureActivity extends Activity {
         }
     }
 
+    private void routeFixture() {
+        searchClicks = 0;
+        Button menu = new Button(this);
+        menu.setText("Меню");
+        menu.setOnClickListener(v -> {
+            report("clicks=" + (++searchClicks));
+            surface.removeView(menu);
+            Button filters = new Button(this);
+            filters.setText("Фильтры");
+            filters.setOnClickListener(f -> {
+                report("clicks=" + (++searchClicks));
+                surface.removeView(filters);
+                button("Каталог", "unexpected third click");
+            });
+            surface.addView(filters);
+        });
+        surface.addView(menu);
+    }
+
     private void render() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "unique";
@@ -209,6 +228,16 @@ public final class ReplayFixtureActivity extends Activity {
             case "search_late":
                 searchFixture();
                 break;
+            case "goal_route":
+                routeFixture();
+                break;
+            case "goal_ambiguous":
+                button("Поиск", "wrong first");
+                button("Search", "wrong second");
+                button("Меню", "wrong fallback");
+                break;
+            case "goal_direct":
+            case "goal_missing":
             case "adaptive_replan":
             case "adaptive_uncertain":
             case "adaptive_icon":

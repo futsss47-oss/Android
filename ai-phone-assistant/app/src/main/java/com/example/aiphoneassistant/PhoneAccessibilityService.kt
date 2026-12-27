@@ -13,18 +13,20 @@ class PhoneAccessibilityService : AccessibilityService() {
  internal fun updateAssistantOverlay(message:String,active:Boolean) =
   assistantOverlay.update(message,active && getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("overlay_enabled",false))
  internal fun highlightControl(bounds:android.graphics.Rect) = assistantOverlay.highlight(bounds)
+ internal fun guideOnly() = getSharedPreferences("assistant_controls", MODE_PRIVATE).getBoolean("guide_only", false)
+ internal fun navigationBusy() = adaptive != null || recorder != null
  override fun onServiceConnected() { super.onServiceConnected(); instance = this }
  private var adaptive:AdaptiveNavigation?=null
- internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean):Boolean{
-  if(adaptive!=null||recorder!=null||DialogueService.instance!=null)return false
-  if(!assistantOverlay.recordStatus("Автономная навигация · 0/5",{adaptive?.cancel()},{adaptive?.cancel()}))return false
+ internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean,allowPlanner:Boolean):Boolean{
+  if(instance !== this || navigationBusy() || DialogueService.instance!=null || app.component.packageName == packageName)return false
+  if(!assistantOverlay.recordStatus("Навигация · ${app.label}",{adaptive?.cancel()},{adaptive?.cancel()},task=true))return false
   val task=AdaptiveNavigation(this,app,goal,allowLocalVision,
-   {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()})},
+   {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()},task=true)},
    {summary->
     adaptive=null;assistantOverlay.hideRecording()
     MainActivity.adaptiveSummary=summary
     android.widget.Toast.makeText(this,summary.take(180),android.widget.Toast.LENGTH_LONG).show()
-   })
+   },allowPlanner = allowPlanner)
   adaptive=task;task.start();return true
  }
  private var recorder:WorkflowRecorder?=null

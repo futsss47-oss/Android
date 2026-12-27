@@ -208,13 +208,18 @@ class PhoneActions(private val context: Context) {
 
  /** Resolve the complete explicit recipe before any activity starts. Stored aliases are local only. */
  internal fun localWorkflow(raw: String): LocalWorkflow? {
-  val named = Regex("""^(?:выполни сценарий|запусти сценарий|покажи)\s+(.+)$""", RegexOption.IGNORE_CASE)
-   .matchEntire(raw.trim())?.groupValues?.get(1)
-  val recipe = named?.let { memory.get(MemoryKind.WORKFLOWS, it) } ?: raw
+  val named = Regex("""^(выполни сценарий|запусти сценарий|покажи)\s+(.+)$""", RegexOption.IGNORE_CASE)
+   .matchEntire(raw.trim())
+  val saved = named?.let { memory.get(MemoryKind.WORKFLOWS, it.groupValues[2]) }
+  if (named != null && !named.groupValues[1].equals("покажи", true) && saved == null)
+   return LocalWorkflow(emptyList(), emptyMap(), "Нет такого сценария. Проверь название в памяти помощника.")
+  val recipe = saved ?: raw
   val shopping = CommandExpectations.shopSearch(recipe)
   val goal = shopping?.let { ShopGoal.parse(it.query) }
   val parsed = WorkflowParser.parse(recipe) ?: if(shopping!=null && goal!=null) {
    listOf(WorkflowParser.Step("open", shopping.app), WorkflowParser.Step("click", "поиск"), WorkflowParser.Step("find_search", goal.query))
+  } else if (saved != null) {
+   return LocalWorkflow(emptyList(), emptyMap(), "Сохранённый сценарий не прошёл проверку. Ничего не выполнял.")
   } else return null
   val apps = mutableMapOf<Int, InstalledApp>()
   for ((index, step) in parsed.withIndex()) {
@@ -293,9 +298,9 @@ class PhoneActions(private val context: Context) {
        val tree=LocalScreenState.capture(service)
        val key=LocalScreenState.navigationKey(pkg,item.value)
        val match=tree?.controls?.singleOrNull{LocalScreenState.navigationKey(pkg,it.label)==key}
-       if(tree==null || tree.stamp.window!=before || tree.privateText || tree.adOrModal || match==null)
+       if(tree==null || tree.stamp.window!=before || tree.privateText || tree.adOrModal || tree.actionSensitive || match==null)
         return fail("Не нашёл одну безопасную кнопку для подсказки.")
-       service.highlightControl(match.bounds)
+       if(!service.highlightControl(match.bounds)) return fail("Не удалось показать рамку. Ничего не нажимал.")
        return stop("Нужная кнопка «${item.value}» выделена. Я её не нажимал.")
       }
       var proof: LocalScreenTree? = null

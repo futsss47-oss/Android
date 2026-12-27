@@ -106,12 +106,16 @@ class MainActivity : Activity() {
     result.text = "Одна запись:\nVosk: $comparedVosk\nGigaAM: ${DialogueService.lastGiga}"
    } else recognizeSpeech(compareSpeechRequest)
   }
+  heading("Навигация и сценарии", 18f, 16)
+  addButton("Автономная навигация") { launchAdaptive() }
+  addButton("Обучить сценарию") { recordWorkflow() }
+  root.addView(TextView(this).apply {
+   text = "В диалоге скажи «Подсвети фильтры» или «Нажми поиск». Для запуска сохранённого сценария введи «Выполни сценарий …» и нажми «Выполнить без ИИ»."
+  })
   heading("Настройки", 18f, 16)
   addButton("Распознавание речи") { startActivity(Intent(this, RecognitionSettingsActivity::class.java)) }
   addButton("Русский голос") { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
   addButton("Память помощника") { startActivity(Intent(this, MemoryActivity::class.java)) }
-  addButton("Обучить сценарию") { recordWorkflow() }
-  addButton("Автономная навигация (до 5 шагов)") { launchAdaptive() }
   addButton("Автомобильный режим") { startActivity(Intent(this, CarModeActivity::class.java)) }
   root.addView(TextView(this).apply{text="Для внешнего анализа одного снимка открой нужное приложение и скажи «Проанализируй экран через нейросеть». Сначала будет локальный просмотр и отдельное согласие."})
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
@@ -128,33 +132,67 @@ class MainActivity : Activity() {
   if(intent.getBooleanExtra("show_car",false)){intent.removeExtra("show_car");result.text="Автомобильный режим. Нажми «Начать диалог»."}
  }
 
- private fun launchAdaptive(){
-  val service=PhoneAccessibilityService.instance
-  if(service==null){result.text="Включи управление экраном.";return}
-  if(DialogueService.instance!=null || aiBusy || deviceBusy){result.text="Останови текущую команду или диалог.";return}
-  val goal=EditText(this).apply{hint="Например: открой фильтры товаров";maxLines=3}
-  AlertDialog.Builder(this).setTitle("Ограниченная автономная задача").setMessage(
-   "Помощник будет наблюдать один выбранный экран, передавать DeepSeek твою цель и только безопасные названия кнопок навигации. До пяти подтверждённых переходов, без покупок, сообщений, входа и ввода в поля. Остановить можно кнопкой на экране."
-  ).setView(goal).setNegativeButton("Отмена",null).setPositiveButton("Выбрать приложение"){_,_->
-   val raw=goal.text.toString().trim()
-   if(raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw)){result.text="Назови только безопасную навигационную цель.";return@setPositiveButton}
-   val apps=actions.installedApps().filter{it.component.packageName!=packageName&&!DropdownCommand.blockedPackage(it.component.packageName)}
-   AlertDialog.Builder(this).setTitle("Выбери одно приложение").setItems(apps.map{it.label}.toTypedArray()){_,index->
-    val app=apps[index]
-    val vision = CheckBox(this).apply {
-     text = "Распознавать кнопки на снимках локально (Android 14+)"
-     isChecked = false
-     isEnabled = Build.VERSION.SDK_INT >= 34
+ private fun launchAdaptive() {
+  val service = PhoneAccessibilityService.instance
+  if (service == null) { result.text = "Включи управление экраном."; return }
+  if (DialogueService.instance != null || aiBusy || deviceBusy || listening || service.navigationBusy()) {
+   result.text = "Сначала закончи текущую задачу или диалог."; return
+  }
+  val goal = EditText(this).apply {
+   hint = "Открой фильтры товаров"
+   maxLines = 3
+   val typed = command.text.toString().trim()
+   if (NavigationGoal.destinationForTask(typed) != null) setText(typed)
+  }
+  AlertDialog.Builder(this).setTitle("Куда перейти?")
+   .setMessage("На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
+   .setView(goal).setNegativeButton("Отмена", null)
+   .setPositiveButton("Выбрать приложение") { _, _ ->
+    val raw = goal.text.toString().trim()
+    if (raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw)) {
+     result.text = "Назови одну навигационную цель до 240 символов."; return@setPositiveButton
     }
-    AlertDialog.Builder(this).setTitle("Разрешить задачу?")
-     .setMessage("Цель: $raw\nПриложение: ${app.label}\nDeepSeek получит цель и разрешённые названия кнопок. При смене экрана до нажатия — не больше двух новых планов. Если включить распознавание, снимки обрабатываются на телефоне и не сохраняются и не отправляются.")
-     .setView(vision)
-     .setNegativeButton("Не начинать",null).setPositiveButton("Разрешаю"){_,_->
-      if(!service.startAdaptive(app,raw,vision.isChecked))result.text="Не удалось начать. Проверь, что управление экраном включено."
-     }.show()
-   }.setNegativeButton("Отмена",null).show()
-  }.show()
+    val apps = actions.installedApps().filter {
+     it.component.packageName != packageName && !DropdownCommand.blockedPackage(it.component.packageName)
+    }
+    val names = apps.groupingBy { it.label }.eachCount()
+    val choices = apps.map {
+     if (names[it.label] == 1) it.label else "${it.label} · ${it.component.flattenToShortString()}"
+    }
+    AlertDialog.Builder(this).setTitle("Выбери одно приложение")
+     .setItems(choices.toTypedArray()) { _, index -> confirmNavigation(service, apps[index], raw) }
+     .setNegativeButton("Отмена", null).show()
+   }.show()
  }
+
+ private fun confirmNavigation(service: PhoneAccessibilityService, app: PhoneActions.InstalledApp, raw: String) {
+  val destination = NavigationGoal.destinationForTask(raw)
+  val vision = CheckBox(this).apply {
+   text = "Искать значки и надписи на снимках окна (Android 14+). Снимки останутся на телефоне."
+   isChecked = false
+   isEnabled = Build.VERSION.SDK_INT >= 34
+  }
+  val details = buildString {
+   append("«$raw» в ${app.label}\n\n")
+   if (service.guideOnly()) append("Включены подсказки. Помощник только выделит кнопку.\n\n")
+   if (destination != null) append("«Только на телефоне» ищет кнопку «$destination» на открывшемся экране без обращения к модели.\n\n")
+   append("«С DeepSeek» разрешает передать модели цель, название приложения и допустимые названия кнопок, если нужен промежуточный шаг. До пяти переходов в одном приложении, без отправки сообщений, ввода данных и покупок.")
+  }
+  fun begin(allowPlanner: Boolean) {
+   if (deviceBusy || aiBusy || listening || !actions.stillInstalled(app) ||
+    !service.startAdaptive(app, raw, vision.isChecked, allowPlanner)) {
+    result.text = "Не удалось начать. Проверь приложение, текущие задачи и доступ к управлению экраном."
+   }
+  }
+  val dialog = AlertDialog.Builder(this).setTitle("Навигация").setMessage(details)
+   .setView(vision).setNegativeButton("Отмена", null)
+  if (destination != null) {
+   dialog.setPositiveButton("Только на телефоне") { _, _ -> begin(false) }
+   dialog.setNeutralButton("С DeepSeek") { _, _ -> begin(true) }
+  } else dialog.setPositiveButton("С DeepSeek") { _, _ -> begin(true) }
+  dialog.show()
+ }
+
  private fun recordWorkflow(){
   val service=PhoneAccessibilityService.instance
   if(service==null){result.text="Включи управление экраном.";return}
@@ -353,19 +391,7 @@ class MainActivity : Activity() {
    return
   }
   if (runDeviceCommand(text, allowLocalVpn = false)) return
-  actions.localWorkflow(text)?.let { workflow ->
-   val id=++deviceRequestId
-   deviceBusy=true
-   result.text="Локальный проверяемый план…"
-   actions.executeWorkflow(workflow,{!isFinishing && !isDestroyed && id==deviceRequestId},
-    { if(id==deviceRequestId) result.text=it },{ message ->
-     if(id==deviceRequestId){deviceBusy=false;result.text=message}
-    })
-   android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-    if(deviceBusy && id==deviceRequestId){deviceRequestId++;deviceBusy=false;PhoneAccessibilityService.instance?.cancelClick();result.text="Время выполнения истекло."}
-   },60_000)
-   return
-  }
+  if (runLocalWorkflow(text)) return
   when (val special = actions.specialAppLaunch(text)) {
    PhoneActions.SpecialAppLaunch.Unhandled -> Unit
    is PhoneActions.SpecialAppLaunch.Open -> {
@@ -542,10 +568,38 @@ class MainActivity : Activity() {
   return true
  }
 
+ private fun runLocalWorkflow(text: String): Boolean {
+  val workflow = actions.localWorkflow(text) ?: return false
+  if (DialogueService.instance != null || PhoneAccessibilityService.instance?.navigationBusy() == true) {
+   result.text = "Сначала закончи текущую задачу или диалог."
+   return true
+  }
+  val id = ++deviceRequestId
+  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+  fun current() = !isFinishing && !isDestroyed && id == deviceRequestId && deviceBusy
+  val deadline = Runnable {
+   if (current()) {
+    deviceRequestId++
+    deviceBusy = false
+    PhoneAccessibilityService.instance?.cancelClick()
+    result.text = "Время выполнения сценария истекло."
+   }
+  }
+  deviceBusy = true
+  result.text = "Проверяю сценарий на телефоне…"
+  handler.postDelayed(deadline, 60_000)
+  actions.executeWorkflow(workflow, ::current, { if (current()) result.text = it }) { message ->
+   handler.removeCallbacks(deadline)
+   if (current()) { deviceBusy = false; result.text = message }
+  }
+  return true
+ }
+
  private fun runCommand(raw: String) {
   if (deviceBusy || aiBusy) return
   try {
    if (runDeviceCommand(raw)) return
+   if (runLocalWorkflow(raw)) return
    if (runScreenNavigation(raw)) return
    if (!actions.openNamedTarget(raw)) actions.execute(raw)
    result.text = "Команда: $raw"
