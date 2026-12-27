@@ -34,6 +34,31 @@ class RecognitionSettingsActivity : Activity() {
   label("Распознавание речи", 26f)
   label("GigaAM v4 распознаёт команды на телефоне. Аудио не отправляется. Vosk отвечает за слово «Дипсик» и остаётся запасным.", 16f)
   label("После смены модели начни новый диалог.", 15f)
+  val controls = getSharedPreferences("assistant_controls", MODE_PRIVATE)
+  label("Ожидание после тишины", 18f)
+  val seconds = listOf(3, 5, 10, 15, 30)
+  val waitChoice = android.widget.Spinner(this).apply {
+   adapter = android.widget.ArrayAdapter(this@RecognitionSettingsActivity, android.R.layout.simple_spinner_dropdown_item, seconds.map { "$it сек" })
+   setSelection(seconds.indexOf(controls.getInt("idle_seconds", 5)).coerceAtLeast(0))
+   onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+    override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+     controls.edit().putInt("idle_seconds", seconds[position]).apply()
+    }
+    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+   }
+  }
+  layout.addView(waitChoice)
+  layout.addView(android.widget.Switch(this).apply {
+   text="Плавающая панель во время голосового диалога"
+   isChecked=controls.getBoolean("overlay_enabled",false)
+   setOnCheckedChangeListener { _,enabled -> controls.edit().putBoolean("overlay_enabled",enabled).apply() }
+  })
+  layout.addView(android.widget.Switch(this).apply {
+   text="Режим подсказок: выделять кнопку вместо нажатия"
+   isChecked=controls.getBoolean("guide_only",false)
+   setOnCheckedChangeListener { _,enabled -> controls.edit().putBoolean("guide_only",enabled).apply() }
+  })
+  label("Можно сказать «Дипсик, открой Озон» одной фразой. Во время выполнения — «Стоп».", 15f)
   status = label("", 16f)
   action = Button(this).apply { isAllCaps = false; setOnClickListener { toggle() }; layout.addView(this) }
   layout.addView(Button(this).apply { text = "Назад"; isAllCaps = false; setOnClickListener { finish() } })

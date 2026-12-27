@@ -9,7 +9,45 @@ class PhoneAccessibilityService : AccessibilityService() {
   @Volatile var instance: PhoneAccessibilityService? = null
    private set
  }
+ private val assistantOverlay by lazy { AssistantOverlay(this) }
+ internal fun updateAssistantOverlay(message:String,active:Boolean) =
+  assistantOverlay.update(message,active && getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("overlay_enabled",false))
+ internal fun highlightControl(bounds:android.graphics.Rect) = assistantOverlay.highlight(bounds)
  override fun onServiceConnected() { super.onServiceConnected(); instance = this }
+ private var adaptive:AdaptiveNavigation?=null
+ internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String):Boolean{
+  if(adaptive!=null||recorder!=null||DialogueService.instance!=null)return false
+  if(!assistantOverlay.recordStatus("Автономная навигация · 0/5",{adaptive?.cancel()},{adaptive?.cancel()}))return false
+  val task=AdaptiveNavigation(this,app,goal,
+   {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()})},
+   {summary->
+    adaptive=null;assistantOverlay.hideRecording()
+    MainActivity.adaptiveSummary=summary
+    android.widget.Toast.makeText(this,summary.take(180),android.widget.Toast.LENGTH_LONG).show()
+   })
+  adaptive=task;task.start();return true
+ }
+ private var recorder:WorkflowRecorder?=null
+ private val recordDeadline=Runnable{finishRecording(true)}
+ internal fun startRecording(name:String,app:PhoneActions.InstalledApp):Boolean {
+  if(recorder!=null || adaptive!=null || DialogueService.instance!=null || DropdownCommand.blockedPackage(app.component.packageName) ||
+   app.component.packageName==packageName)return false
+  val next=WorkflowRecorder(name,app)
+  recorder=next
+  if(!assistantOverlay.recordStatus("● Запись сценария: 0 шагов",{finishRecording(true)},{finishRecording(false)})){
+   recorder=null;return false
+  }
+  handler.postDelayed(recordDeadline,90_000)
+  return runCatching {PhoneActions(this).launchApp(app);true}.getOrElse {finishRecording(false);false}
+ }
+ private fun finishRecording(review:Boolean){
+  val session=recorder?:return
+  recorder=null;handler.removeCallbacks(recordDeadline);assistantOverlay.hideRecording()
+  if(!review)return
+  RecordingReview.offer(session.recipe())
+  val intent=android.content.Intent(this,MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+  runCatching{startActivity(intent)}
+ }
  private var observedWindow: VoiceScreenWindow? = null
  private var screenRevision = 0L
  private var appRevision = 0L
@@ -24,6 +62,18 @@ class PhoneAccessibilityService : AccessibilityService() {
  override fun onAccessibilityEvent(event: AccessibilityEvent?) {
   if (event == null) return
   if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) screenRevision++
+  recorder?.let { active ->
+   // An event from any other package never contributes to the recipe.
+   if(event.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED && event.packageName?.toString()==active.appPackage && !DropdownCommand.blockedPackage(active.appPackage)) {
+    val tree=LocalScreenState.capture(this)
+    if(tree!=null && tree.stamp.window.packageName==active.appPackage && !tree.privateText && !tree.adOrModal){
+     val count=active.count
+     active.observe(event)
+     if(active.count!=count)assistantOverlay.recordStatus("● Запись сценария: ${active.count} шагов",{finishRecording(true)},{finishRecording(false)})
+    }
+   }
+   if(active.expired)finishRecording(true)
+  }
   foregroundWindow()?.let(::observeWindow)
  }
  internal fun screenStamp(): LocalScreenStamp? {
@@ -31,8 +81,8 @@ class PhoneAccessibilityService : AccessibilityService() {
   observeWindow(window)
   return LocalScreenStamp(window, screenRevision, appRevision)
  }
- override fun onInterrupt() { cancelClick() }
- override fun onDestroy() { cancelClick(); if (instance === this) instance = null; super.onDestroy() }
+ override fun onInterrupt() { cancelClick(); adaptive?.cancel(); finishRecording(false); assistantOverlay.hide() }
+ override fun onDestroy() { cancelClick(); adaptive?.cancel(); finishRecording(false); assistantOverlay.hide(); if (instance === this) instance = null; super.onDestroy() }
  private val handler = android.os.Handler(android.os.Looper.getMainLooper())
  private var pendingClick: Runnable? = null
  private var pendingDraftField: AccessibilityNodeInfo? = null
@@ -207,11 +257,14 @@ class PhoneAccessibilityService : AccessibilityService() {
   callback: (String) -> Unit, mapRoute: Boolean = false, taxi: Boolean = false,
   isCurrent: () -> Boolean = { true }, requiredWindow: VoiceScreenWindow? = null,
   onDraftDeferred: ((VoiceScreenWindow) -> Unit)? = null, onlyWriteDraft: Boolean = false,
-  afterSearch: SearchTransition? = null) {
+  afterSearch: SearchTransition? = null, submitShopSearch:Boolean=false,
+  onSearchSubmitted:(()->Unit)?=null) {
   if (!isCurrent()) return
   require(labels.isNotEmpty() && labels.all(ScreenCommand::isDraftField) && value.length <= 500 && (taxi || value.isNotBlank()))
   cancelClick()
   val keys = labels.map { LocalScreenState.navigationKey(targetPackage, it) }.toSet()
+  require(!submitShopSearch || (afterSearch!=null && targetPackage in setOf("ru.ozon.app.android","com.wildberries.ru") &&
+   keys==setOf("поиск") && android.os.Build.VERSION.SDK_INT>=30)) { "Автопоиск недоступен. Введи запрос вручную." }
   val destinationKeys = if (taxi) keys + ScreenCommand.taxiDestinationFields else keys
   val started = android.os.SystemClock.elapsedRealtime()
   val deadline = started + if (mapRoute || taxi) 9500 else 6000
@@ -250,6 +303,8 @@ class PhoneAccessibilityService : AccessibilityService() {
    var lastTaxiSuggestion: List<String>? = null
    var taxiSuggestionClickedAt: Long? = null
    var genericFilledAt: Long? = null
+   var searchSubmitted: LocalScreenTree? = null
+   var submissionTime = 0L
    var genericCanChoose = false
    var genericFingerprint: List<String>? = null
    var addressOcrAttempted = false
@@ -294,10 +349,37 @@ class PhoneAccessibilityService : AccessibilityService() {
       val pkg = root.packageName?.toString()
       if (pkg == targetPackage) {
        targetSeen = true
+       val submitted = searchSubmitted
+       if(submitted!=null) {
+        val fresh=LocalScreenState.capture(this@PhoneAccessibilityService)
+        if(fresh!=null && fresh.stamp.window.packageName==targetPackage &&
+         fresh.stamp.appRevision==submitted.stamp.appRevision && !fresh.privateText && !fresh.adOrModal &&
+         fresh.fingerprint!=submitted.fingerprint && fresh.labels.any { ScreenCommand.key(it).contains(ScreenCommand.key(value)) }) {
+         cancelClick()
+         if(isCurrent()) { if(onSearchSubmitted!=null)onSearchSubmitted() else callback("Поиск передан, экран изменился.") }
+         return
+        }
+        if(android.os.SystemClock.elapsedRealtime()>=submissionTime+4_000) {
+         finish("Поиск передан, но результаты не подтвердились. Повторять не буду.");return
+        }
+        handler.postDelayed(this,200);return
+       }
        val draftFilledAt = genericFilledAt
        if (draftFilledAt != null) {
         if (!draftStillShown(root)) { finish(unconfirmed); return }
         if (android.os.SystemClock.elapsedRealtime() >= draftFilledAt + 1400) {
+         if(submitShopSearch) {
+          val field=pendingDraftField
+          val fresh=LocalScreenState.capture(this@PhoneAccessibilityService)
+          val action=android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+          if(field==null || fresh==null || fresh.privateText || fresh.adOrModal || !draftStillShown(root) ||
+           !field.isFocused || field.actionList.none { it.id==action }) {
+           finish("Запрос введён. Не могу подтвердить кнопку поиска, нажми её вручную.");return
+          }
+          if(!field.performAction(action)){finish("Android не подтвердил запуск поиска. Запрос не повторяю.");return}
+          searchSubmitted=fresh;submissionTime=android.os.SystemClock.elapsedRealtime()
+          handler.postDelayed(this,200);return
+         }
          finish(if (isDestination) "Ввёл адрес назначения. Проверь подсказку и подтверди поездку сам."
           else "Ввёл текст в поле «${labels.first()}». Ничего не отправил.")
          return
@@ -947,6 +1029,107 @@ class PhoneAccessibilityService : AccessibilityService() {
  }
  fun goBack() { performGlobalAction(GLOBAL_ACTION_BACK) }
  fun goHome() { performGlobalAction(GLOBAL_ACTION_HOME) }
+ /** Read at most three screens of result cards. The card must contain product, exact ₽ price and rating together. */
+ internal fun collectShopResults(pkg:String,goal:ShopGoal,isCurrent:()->Boolean,progress:(String)->Unit,done:(String)->Unit){
+  if(pkg !in setOf("ru.ozon.app.android","com.wildberries.ru")){done("Не поддерживаемый магазин.");return}
+  val found=linkedMapOf<String,ShopCard>()
+  var screens=0
+  fun finish(){
+   if(!isCurrent())return
+   if(found.isEmpty())done("Не удалось подтвердить подходящие карточки по видимым цене и рейтингу. Проверь результаты на экране.")
+   else done("Подтверждённые видимые карточки (не весь каталог):\n"+found.values.take(3).joinToString("\n"){ "${it.title}: ${it.price} ₽, рейтинг ${it.rating}" })
+  }
+  fun scan(){
+   if(!isCurrent())return
+   val screen=LocalScreenState.capture(this)
+   val root=rootInActiveWindow
+   if(screen==null || root==null || screen.stamp.window.packageName!=pkg || screen.privateText || screen.adOrModal){root?.recycle();finish();return}
+   progress("Проверяю видимые карточки: экран ${screens+1} из 3")
+   try{
+    var visited=0
+    data class CardLabels(val labels:Set<String>,val complete:Boolean)
+    fun walk(node:AccessibilityNodeInfo,depth:Int):CardLabels{
+     if(++visited>600 || depth>25)return CardLabels(emptySet(),false)
+     if(!node.isVisibleToUser || node.isPassword || node.packageName?.toString()!=pkg || node.windowId!=root.windowId)
+      return CardLabels(emptySet(),true)
+     val labels=linkedSetOf<String>()
+     var complete=true
+     listOfNotNull(node.text,node.contentDescription).map{it.toString().trim()}.filter(String::isNotBlank).forEach{
+      if(it.length>180)complete=false else labels.add(it)
+     }
+     for(i in 0 until node.childCount){
+      val child=node.getChild(i)
+      if(child==null){complete=false;continue}
+      val result=try{walk(child,depth+1)}finally{child.recycle()}
+      if(!result.complete)complete=false
+      if(labels.size<=10)labels.addAll(result.labels.take(11))
+      if(labels.size>10)complete=false
+     }
+     val bounds=android.graphics.Rect().apply(node::getBoundsInScreen)
+     // Do not combine siblings, truncated feeds, or unrelated window labels.
+     if(complete && !node.isEditable && (node.isClickable||node.collectionItemInfo!=null) &&
+      !bounds.isEmpty && screen.frame.contains(bounds)) {
+      ShopCard.fromLabels(labels.toList())?.takeIf(goal::matches)?.let{card->
+       if(found.size<20)found.putIfAbsent(card.title+"|"+card.price,card)
+      }
+     }
+     return CardLabels(labels.take(11).toSet(),complete)
+    }
+    walk(root,0)
+   }finally{root.recycle()}
+   screens++
+   if(found.size>=3 || screens>=3){finish();return}
+   scrollVerified(true,screen.stamp.window,isCurrent){moved,_->if(moved)scan()else finish()}
+  }
+  scan()
+ }
+
+ /** Scroll only one unambiguous visible container, then verify changed screen. No repeat on unknown result. */
+ internal fun scrollVerified(down: Boolean, window: VoiceScreenWindow, isCurrent: () -> Boolean,
+  callback: (Boolean,String) -> Unit) = scrollActionVerified(
+   if(down)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,window,isCurrent,callback)
+ internal fun scrollActionVerified(action:Int, window:VoiceScreenWindow,isCurrent:()->Boolean,callback:(Boolean,String)->Unit){
+  require(action in setOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
+   AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id))
+  cancelClick()
+  val before = LocalScreenState.capture(this)
+  if (before == null || before.stamp.window != window || before.privateText || before.adOrModal) {
+   callback(false,"Экран не подтверждён для прокрутки."); return
+  }
+  val root = rootInActiveWindow ?: run { callback(false,"Экран недоступен.");return }
+  val nodes = mutableListOf<AccessibilityNodeInfo>()
+  var seen = 0
+  fun collect(node: AccessibilityNodeInfo, depth: Int) {
+   if (++seen > 500 || depth > 30 || nodes.size > 1 || !node.isVisibleToUser ||
+    node.packageName?.toString() != window.packageName || node.windowId != window.windowId) return
+   if(node.isScrollable && node.isEnabled && node.actionList.any { it.id == action }) nodes.add(AccessibilityNodeInfo.obtain(node))
+   for(i in 0 until node.childCount) { val c=node.getChild(i)?:continue;try{collect(c,depth+1)}finally{c.recycle()} }
+  }
+  val dispatched = try {
+   collect(root,0)
+   val node=nodes.singleOrNull()
+   seen<=500 && node!=null && isCurrent() && foregroundWindow()==window && node.refresh() &&
+    node.isVisibleToUser && node.isEnabled && node.performAction(action)
+  } finally {root.recycle();nodes.forEach { it.recycle() }}
+  if(!dispatched){callback(false,"Нет одного подходящего прокручиваемого элемента или Android отклонил действие.");return}
+  val deadline=android.os.SystemClock.elapsedRealtime()+2_500
+  val poll=object:Runnable {
+   override fun run() {
+    if(pendingClick!==this || !isCurrent()){cancelClick();return}
+    val current=LocalScreenState.capture(this@PhoneAccessibilityService)
+    if(foregroundWindow()!=window || current?.privateText==true || current?.adOrModal==true) {
+     cancelClick();callback(false,"Окно изменилось; прокрутка не подтверждена.");return
+    }
+    if(current!=null && current.fingerprint!=before.fingerprint && current.stamp.screenRevision>before.stamp.screenRevision) {
+     cancelClick();callback(true,"Прокрутка подтверждена");return
+    }
+    if(android.os.SystemClock.elapsedRealtime()>=deadline) {cancelClick();callback(false,"Изменение не подтверждено. Повторять не буду.");return}
+    handler.postDelayed(this,200)
+   }
+  }
+  pendingClick=poll;handler.postDelayed(poll,200)
+ }
+
  fun scroll(down: Boolean) {
   val root = rootInActiveWindow ?: throw IllegalStateException("Экран недоступен")
   val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD

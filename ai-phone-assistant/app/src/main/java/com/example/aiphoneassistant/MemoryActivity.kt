@@ -51,7 +51,12 @@ class MemoryActivity : Activity() {
    isEnabled = oldAlias == null
   }
   val value = EditText(this).apply {
-   hint = if (kind == MemoryKind.PLACES) "Адрес" else "Имя или @username в Telegram"
+   hint = when(kind) {
+    MemoryKind.PLACES -> "Адрес"
+    MemoryKind.PREFERENCES -> "Значение (хранится на телефоне)"
+    MemoryKind.WORKFLOWS -> "Открой Сверхурочные; нажми Табель; нажми Декабрь"
+    else -> "Имя или @username в Telegram"
+   }
    setText(oldValue)
   }
   val fields = LinearLayout(this).apply {
@@ -80,6 +85,11 @@ class MemoryActivity : Activity() {
     } else {
      val entry = value.text.toString().trim()
      if (entry.isEmpty()) { value.error = "Введите значение"; return@setOnClickListener }
+     if (entry.length > 500) { value.error = "До 500 символов"; return@setOnClickListener }
+     if (kind == MemoryKind.WORKFLOWS && WorkflowParser.parse(entry) == null) {
+      value.error = "Допустимы явно названные приложения, навигация, прокрутка и поиск."
+      return@setOnClickListener
+     }
      memory.save(kind, key, entry)
      dialog.dismiss()
      render()

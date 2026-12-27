@@ -305,6 +305,25 @@ internal object ScreenReplay {
   verifySearch("search_late", "clicks=1;writes=1;value=чай", true)
   outcomes += "full_text_plan_no_partial_dispatch"
   report("full_text_plan_no_partial_dispatch")
+  fun verifyLocalWorkflow(mode:String, expected:String, successful:Boolean) {
+   launch(mode)
+   val workflow=checkNotNull(actions.localWorkflow("Открой Replay QA; нажми Поиск; введи чай"))
+   check(workflow.error==null)
+   val completed=CountDownLatch(1)
+   var message=""
+   test.runOnMainSync {
+    actions.executeWorkflow(workflow,{true},{}){message=it;completed.countDown()}
+   }
+   check(completed.await(12,TimeUnit.SECONDS) && waitFor{marker()=="$mode:$expected"}) {
+    "Local workflow unexpected result: ${marker()}, $message"
+   }
+   check(message.contains("Ввёл текст")==successful) { message }
+   outcomes += "local_$mode"
+   report("local_$mode")
+  }
+  verifyLocalWorkflow("search_old","clicks=1;writes=0",false)
+  verifyLocalWorkflow("search_advert","clicks=1;writes=0",false)
+  verifyLocalWorkflow("search_late","clicks=1;writes=1;value=чай",true)
   return outcomes.joinToString(", ")
  }
 }

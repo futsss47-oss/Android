@@ -204,6 +204,155 @@ class PhoneActions(private val context: Context) {
  internal fun mapApps(): List<InstalledApp> = installedApps()
   .filter { ScreenCommand.isMapPackage(it.component.packageName) }.distinctBy { it.component.packageName }
 
+ internal data class LocalWorkflow(val steps: List<WorkflowParser.Step>, val apps: Map<Int, InstalledApp>, val error: String? = null, val goal: ShopGoal? = null)
+
+ /** Resolve the complete explicit recipe before any activity starts. Stored aliases are local only. */
+ internal fun localWorkflow(raw: String): LocalWorkflow? {
+  val named = Regex("""^(?:выполни сценарий|запусти сценарий|покажи)\s+(.+)$""", RegexOption.IGNORE_CASE)
+   .matchEntire(raw.trim())?.groupValues?.get(1)
+  val recipe = named?.let { memory.get(MemoryKind.WORKFLOWS, it) } ?: raw
+  val shopping = CommandExpectations.shopSearch(recipe)
+  val goal = shopping?.let { ShopGoal.parse(it.query) }
+  val parsed = WorkflowParser.parse(recipe) ?: if(shopping!=null && goal!=null) {
+   listOf(WorkflowParser.Step("open", shopping.app), WorkflowParser.Step("click", "поиск"), WorkflowParser.Step("find_search", goal.query))
+  } else return null
+  val apps = mutableMapOf<Int, InstalledApp>()
+  for ((index, step) in parsed.withIndex()) {
+   if (step.action != "open") continue
+   val pkg = PlannedShopIdentity.explicitPackage("Открой ${step.value}")
+   val candidates = if (pkg != null) listOfNotNull(canonicalApp(installedApps(),pkg)) else {
+    val remembered = memory.get(MemoryKind.APPS, step.value)
+    val available = installedApps()
+    val exact = available.filter {
+     it.component.flattenToString() == remembered || ScreenCommand.key(it.label) == ScreenCommand.key(step.value) ||
+      it.component.packageName.equals(step.value, true)
+    }
+    if (exact.isNotEmpty()) exact else {
+     val common = commonNames[ScreenCommand.key(step.value)] ?: ScreenCommand.namedMap(step.value)
+     listOfNotNull(common?.let { canonicalApp(available,it) })
+    }
+   }
+   val app = candidates.singleOrNull()
+   if (app == null || DropdownCommand.blockedPackage(app.component.packageName))
+    return LocalWorkflow(parsed, emptyMap(), "Не найдено одно безопасное приложение «${step.value}». Ничего не открывал.")
+   apps[index] = app
+  }
+  return LocalWorkflow(parsed, apps, goal=goal)
+ }
+
+ internal fun executeWorkflow(workflow: LocalWorkflow, isCurrent: () -> Boolean,
+  progress: (String) -> Unit, done: (String) -> Unit) {
+  workflow.error?.let { done(it); return }
+  val service = PhoneAccessibilityService.instance
+  if (service == null) { done("Включи службу управления экраном. Ничего не выполнял."); return }
+  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+  var activeApp: InstalledApp? = null
+  var search: SearchTransition? = null
+  var finished = false
+  val reports = mutableListOf<String>()
+  fun current() = !finished && isCurrent() && PhoneAccessibilityService.instance === service
+  fun stop(message: String) {
+   if (finished || !isCurrent()) return
+   finished = true
+   service.cancelClick()
+   done((reports + message).joinToString("\n"))
+  }
+  fun waitFor(maxMs: Long, check: () -> Boolean, yes: () -> Unit, no: () -> Unit) {
+   val until = android.os.SystemClock.elapsedRealtime() + maxMs
+   val poll = object: Runnable {
+    override fun run() {
+     if (!current()) { if (isCurrent()) stop("Служба управления отключилась. Сценарий остановлен."); return }
+     if (check()) yes()
+     else if (android.os.SystemClock.elapsedRealtime() >= until) no()
+     else handler.postDelayed(this,200)
+    }
+   }
+   handler.post(poll)
+  }
+  fun step(index: Int) {
+   if (!current()) { if (isCurrent()) stop("Служба управления отключилась. Сценарий остановлен."); return }
+   if (index >= workflow.steps.size) { stop("Сценарий завершён. Покупки и сообщения не подтверждал."); return }
+   val item = workflow.steps[index]
+   progress("Шаг ${index+1}/${workflow.steps.size}: ${item.value.ifBlank { item.action }}")
+   fun fail(message: String) = stop("Шаг ${index+1} остановлен: $message")
+   try {
+    when (item.action) {
+     "open" -> {
+      val app = workflow.apps[index] ?: return fail("Приложение не определено")
+      search = null
+      if (!stillInstalled(app)) return fail("Приложение удалено")
+      if (!service.isForeground(app.component.packageName)) PhoneActions(service).launchApp(app)
+      waitFor(6_000,{ service.isForeground(app.component.packageName) },{
+       activeApp = app; reports += "${index+1}. Открыто: ${app.label}"; step(index+1)
+      },{ fail("Открытие не подтверждено") })
+     }
+     "click" -> {
+      val pkg = activeApp?.component?.packageName ?: return fail("Нет активного приложения")
+      val before = service.foregroundWindow()?.takeIf { it.packageName == pkg } ?: return fail("Окно изменилось")
+      if(context.getSharedPreferences("assistant_controls",Context.MODE_PRIVATE).getBoolean("guide_only",false)){
+       val tree=LocalScreenState.capture(service)
+       val key=LocalScreenState.navigationKey(pkg,item.value)
+       val match=tree?.controls?.singleOrNull{LocalScreenState.navigationKey(pkg,it.label)==key}
+       if(tree==null || tree.stamp.window!=before || tree.privateText || tree.adOrModal || match==null)
+        return fail("Не нашёл одну безопасную кнопку для подсказки.")
+       service.highlightControl(match.bounds)
+       return stop("Нужная кнопка «${item.value}» выделена. Я её не нажимал.")
+      }
+      var proof: LocalScreenTree? = null
+      val next = workflow.steps.getOrNull(index+1)
+      val searchNext = next?.action in setOf("fill_search","find_search")
+      search = null
+      service.clickAfterLaunch(pkg,item.value,onStep = { success,message ->
+       if (!current()) return@clickAfterLaunch
+       val initial = proof
+       if (!success || initial == null) { fail(message); return@clickAfterLaunch }
+       waitFor(3_000, {
+        val fresh = LocalScreenState.capture(service)
+        fresh != null && fresh.stamp.window.packageName == pkg &&
+         fresh.stamp.appRevision == initial.stamp.appRevision && !fresh.privateText && !fresh.adOrModal &&
+         (fresh.fingerprint != initial.fingerprint || fresh.stamp.window != initial.stamp.window) &&
+         (!searchNext || search?.select(fresh,LocalScreenState.navigationKey(pkg,"поиск")) != null)
+       },{ reports += "${index+1}. Переход «${item.value}» подтверждён"; step(index+1) },
+        { fail("Нажатие передано, но изменение экрана не подтверждено; не повторяю") })
+      },isCurrent = ::current,requiredWindow = before,beforeVerifiedClick = {
+       val captured = LocalScreenState.capture(service)
+       if (captured == null || captured.stamp.window != before || captured.privateText || captured.adOrModal) false
+       else {
+        proof = captured
+        if(searchNext) {
+         val key=LocalScreenState.navigationKey(pkg,"поиск")
+         search=SearchTransition(captured,captured.edits.filter { key in it.hint }.map { it.id }.toSet())
+        }
+        true
+       }
+      })
+     }
+     "scroll_down","scroll_up" -> {
+      val window = service.foregroundWindow()?.takeIf { it.packageName == activeApp?.component?.packageName }
+       ?: return fail("Окно изменилось")
+      service.scrollVerified(item.action == "scroll_down",window,::current) { ok,msg ->
+       if(ok){reports += "${index+1}. $msg"; step(index+1)} else fail(msg)
+      }
+     }
+     "fill_search","find_search" -> {
+      val pkg = activeApp?.component?.packageName ?: return fail("Нет активного приложения")
+      val transition = search ?: return fail("Поле поиска не подтверждено")
+      if (!service.isForeground(pkg)) return fail("Приложение сменилось")
+      service.fillAfterLaunch(pkg,listOf("поиск"),item.value,{ result -> stop("${index+1}. $result") },
+       isCurrent=::current,afterSearch=transition,submitShopSearch=item.action=="find_search",
+       onSearchSubmitted=if(item.action=="find_search" && workflow.goal!=null) {
+        { reports += "${index+1}. Поиск отправлен, изменение окна подтверждено."
+         service.collectShopResults(pkg,workflow.goal,::current,{message->if(current())progress(message)}) { stop(it) }
+        }
+       } else null)
+     }
+     else -> fail("Неизвестный шаг")
+    }
+   } catch (e: Exception) { fail("Android не подтвердил действие") }
+  }
+  step(0)
+ }
+
  internal fun mapSearchPlan(app: InstalledApp, value: String) = VoicePlan(
   "sequence", app, "", "", "", listOf(VoiceStep("map_search", "", value))
  )
@@ -391,7 +540,12 @@ class PhoneActions(private val context: Context) {
     callback("Передал адрес в «${app.label}». Проверь маршрут на экране.")
    }
    "reply" -> callback(plan.reply)
-   "back","home","scroll_up","scroll_down" -> {
+   "scroll_up","scroll_down" -> {
+    val service = requireService(accessibility)
+    val window = service.foregroundWindow() ?: return callback("Экран недоступен")
+    service.scrollVerified(plan.action == "scroll_down", window, isCurrent) { _, message -> callback(message) }
+   }
+   "back","home" -> {
     executeAi(AiAction(plan.action,""))
     callback(AiAction(plan.action,"").describe())
    }

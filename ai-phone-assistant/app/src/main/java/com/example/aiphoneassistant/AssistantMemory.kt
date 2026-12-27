@@ -10,7 +10,9 @@ internal fun spokenKey(text: String): String =
 internal enum class MemoryKind(val title: String, val hint: String) {
  APPS("Приложения", "телега"),
  CONTACTS("Контакты", "жена"),
- PLACES("Места", "дом")
+ PLACES("Места", "дом"),
+ PREFERENCES("Предпочтения", "мой автомобиль"),
+ WORKFLOWS("Сценарии", "проверка зарплаты")
 }
 
 internal class AssistantMemory(context: Context) {
@@ -25,7 +27,8 @@ internal class AssistantMemory(context: Context) {
 
  fun save(kind: MemoryKind, alias: String, value: String?) {
   val name = spokenKey(alias)
-  require(name.isNotEmpty()) { "Введите название" }
+  require(name.isNotEmpty() && name.length <= 100) { "Введите название (до 100 символов)" }
+  require(value == null || value.length <= 500) { "Значение слишком длинное" }
   val values = JSONObject(entries(kind))
   if (value == null) values.remove(name) else values.put(name, value)
   preferences.edit().putString(kind.name, values.toString()).apply()

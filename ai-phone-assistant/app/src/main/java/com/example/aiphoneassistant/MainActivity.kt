@@ -16,6 +16,9 @@ import android.widget.*
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
+ companion object {
+  internal var adaptiveSummary:String?=null
+ }
  private lateinit var command: EditText
  private lateinit var result: TextView
  private lateinit var dialogue: Button
@@ -107,6 +110,10 @@ class MainActivity : Activity() {
   addButton("Распознавание речи") { startActivity(Intent(this, RecognitionSettingsActivity::class.java)) }
   addButton("Русский голос") { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
   addButton("Память помощника") { startActivity(Intent(this, MemoryActivity::class.java)) }
+  addButton("Обучить сценарию") { recordWorkflow() }
+  addButton("Автономная навигация (до 5 шагов)") { launchAdaptive() }
+  addButton("Автомобильный режим") { startActivity(Intent(this, CarModeActivity::class.java)) }
+  root.addView(TextView(this).apply{text="Для внешнего анализа одного снимка открой нужное приложение и скажи «Проанализируй экран через нейросеть». Сначала будет локальный просмотр и отдельное согласие."})
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
   addButton("Доступ к управлению экраном") {
    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -117,8 +124,57 @@ class MainActivity : Activity() {
   getSharedPreferences("voice_mode", MODE_PRIVATE).edit().remove("background_enabled").apply()
   refreshDialogue()
   openWidgetCommand(intent)
+  reviewRecording()
+  if(intent.getBooleanExtra("show_car",false)){intent.removeExtra("show_car");result.text="Автомобильный режим. Нажми «Начать диалог»."}
  }
 
+ private fun launchAdaptive(){
+  val service=PhoneAccessibilityService.instance
+  if(service==null){result.text="Включи управление экраном.";return}
+  if(DialogueService.instance!=null || aiBusy || deviceBusy){result.text="Останови текущую команду или диалог.";return}
+  val goal=EditText(this).apply{hint="Например: открой фильтры товаров";maxLines=3}
+  AlertDialog.Builder(this).setTitle("Ограниченная автономная задача").setMessage(
+   "Помощник будет наблюдать один выбранный экран, передавать DeepSeek твою цель и только безопасные названия кнопок навигации. До пяти переходов, без покупок, сообщений, входа, полей или снимков. Остановить можно кнопкой на экране."
+  ).setView(goal).setNegativeButton("Отмена",null).setPositiveButton("Выбрать приложение"){_,_->
+   val raw=goal.text.toString().trim()
+   if(raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw)){result.text="Назови только безопасную навигационную цель.";return@setPositiveButton}
+   val apps=actions.installedApps().filter{it.component.packageName!=packageName&&!DropdownCommand.blockedPackage(it.component.packageName)}
+   AlertDialog.Builder(this).setTitle("Выбери одно приложение").setItems(apps.map{it.label}.toTypedArray()){_,index->
+    val app=apps[index]
+    AlertDialog.Builder(this).setTitle("Разрешить задачу?")
+     .setMessage("Цель: $raw\nПриложение: ${app.label}\nПередать DeepSeek цель и видимые безопасные названия кнопок в каждом из максимум пяти шагов?")
+     .setNegativeButton("Не начинать",null).setPositiveButton("Разрешаю"){_,_->
+      if(!service.startAdaptive(app,raw))result.text="Не удалось начать. Проверь, что управление экраном включено."
+     }.show()
+   }.setNegativeButton("Отмена",null).show()
+  }.show()
+ }
+ private fun recordWorkflow(){
+  val service=PhoneAccessibilityService.instance
+  if(service==null){result.text="Включи управление экраном.";return}
+  if(DialogueService.instance!=null || aiBusy || deviceBusy){result.text="Останови текущую команду или диалог.";return}
+  val name=EditText(this).apply{hint="Название сценария";maxLines=1}
+  AlertDialog.Builder(this).setTitle("Записать навигацию").setMessage(
+   "Помощник запомнит только безопасные названия нажатых кнопок одного приложения, не текст полей и не снимки. Запись видна на экране, до 90 секунд. Перед сохранением покажет список."
+  ).setView(name).setNegativeButton("Отмена",null).setPositiveButton("Выбрать приложение"){_,_->
+   val raw=name.text.toString().trim()
+   if(raw.length !in 1..100){result.text="Назови сценарий (до 100 символов).";return@setPositiveButton}
+   val apps=actions.installedApps().filter{it.component.packageName!=packageName && !DropdownCommand.blockedPackage(it.component.packageName)}
+   AlertDialog.Builder(this).setTitle("Где записывать?").setItems(apps.map{it.label}.toTypedArray()){_,index->
+    if(!service.startRecording(raw,apps[index]))result.text="Не удалось начать запись. Проверь разрешения."
+   }.setNegativeButton("Отмена",null).show()
+  }.show()
+ }
+ private fun reviewRecording(){
+  val (empty,proposal)=RecordingReview.take()
+  if(empty){result.text="Нет безопасных шагов для сохранения.";return}
+  val (name,recipe)=proposal?:return
+  if(name.length !in 1..100 || WorkflowParser.parse(recipe)==null)return
+  AlertDialog.Builder(this).setTitle("Сохранить «$name»?")
+   .setMessage(recipe.replace("; ","\n"))
+   .setNegativeButton("Не сохранять",null)
+   .setPositiveButton("Сохранить"){_,_->memory.save(MemoryKind.WORKFLOWS,name,recipe);result.text="Сценарий сохранён. Скажи «Выполни сценарий $name»."}.show()
+ }
  private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
  override fun onResume() {
@@ -126,6 +182,7 @@ class MainActivity : Activity() {
   visible = true
   DialogueService.observer = ::refreshDialogue
   refreshDialogue()
+  adaptiveSummary?.let{result.text=it;adaptiveSummary=null}
  }
 
  override fun onPause() {
@@ -220,6 +277,8 @@ class MainActivity : Activity() {
  override fun onNewIntent(intent: Intent) {
   super.onNewIntent(intent)
   openWidgetCommand(intent)
+  reviewRecording()
+  if(intent.getBooleanExtra("show_car",false)){intent.removeExtra("show_car");result.text="Автомобильный режим. Нажми «Начать диалог»."}
  }
 
  override fun onSaveInstanceState(outState: Bundle) {
@@ -288,6 +347,19 @@ class MainActivity : Activity() {
    return
   }
   if (runDeviceCommand(text, allowLocalVpn = false)) return
+  actions.localWorkflow(text)?.let { workflow ->
+   val id=++deviceRequestId
+   deviceBusy=true
+   result.text="Локальный проверяемый план…"
+   actions.executeWorkflow(workflow,{!isFinishing && !isDestroyed && id==deviceRequestId},
+    { if(id==deviceRequestId) result.text=it },{ message ->
+     if(id==deviceRequestId){deviceBusy=false;result.text=message}
+    })
+   android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+    if(deviceBusy && id==deviceRequestId){deviceRequestId++;deviceBusy=false;PhoneAccessibilityService.instance?.cancelClick();result.text="Время выполнения истекло."}
+   },60_000)
+   return
+  }
   when (val special = actions.specialAppLaunch(text)) {
    PhoneActions.SpecialAppLaunch.Unhandled -> Unit
    is PhoneActions.SpecialAppLaunch.Open -> {

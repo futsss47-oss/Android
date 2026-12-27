@@ -6,6 +6,9 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <queries>
   <package android:name="ctrip.english"/>
   <package android:name="com.happproxy"/>
@@ -26,6 +29,18 @@
   </activity>
   <activity android:name=".ConnectionSettingsActivity" android:exported="false"/>
   <activity android:name=".MemoryActivity" android:exported="false"/>
+  <activity android:name=".CarModeActivity" android:exported="false"/>
+  <activity android:name=".VisionReviewActivity" android:exported="false"/>
+  <receiver android:name=".CarConnectionReceiver" android:exported="true">
+   <intent-filter>
+    <action android:name="android.bluetooth.device.action.ACL_CONNECTED"/>
+    <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED"/>
+    <action android:name="android.intent.action.BOOT_COMPLETED"/>
+   </intent-filter>
+  </receiver>
+  <service android:name=".CarNotificationService" android:label="AI Phone Assistant — уведомления автомобиля" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
+   <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+  </service>
   <activity android:name=".RecognitionSettingsActivity" android:exported="false"/>
   <activity android:name=".VoiceSettingsActivity" android:exported="false"/>
   <receiver android:name=".VoiceCommandWidget" android:exported="false" android:label="Голосовая команда DeepSeek">

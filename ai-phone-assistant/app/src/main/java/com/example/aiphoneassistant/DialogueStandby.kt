@@ -3,13 +3,15 @@ package com.example.aiphoneassistant
 import java.util.Locale
 
 /** Local gate between the recognizer and command handling. Its clock is injected by the service. */
-internal class DialogueStandby(private val idleTimeoutMs: Long = 5_000) {
+internal class DialogueStandby(private var idleTimeoutMs: Long = 5_000) {
  enum class Phase { INACTIVE, LISTENING, SPEECH, STANDBY }
 
  var phase = Phase.INACTIVE
   private set
  var deadlineMs: Long? = null
   private set
+
+ fun setIdleTimeout(timeoutMs: Long) { idleTimeoutMs = timeoutMs.coerceIn(3_000, 30_000) }
 
  fun listen(nowMs: Long) {
   phase = Phase.LISTENING
@@ -39,7 +41,7 @@ internal class DialogueStandby(private val idleTimeoutMs: Long = 5_000) {
  }
 
  fun wake(recognized: String, nowMs: Long): Boolean {
-  if (phase != Phase.STANDBY || !isWakeWord(recognized)) return false
+  if (phase != Phase.STANDBY || wakeCommand(recognized) == null) return false
   listen(nowMs)
   return true
  }
@@ -54,6 +56,15 @@ internal class DialogueStandby(private val idleTimeoutMs: Long = 5_000) {
    RegexOption.IGNORE_CASE
   )
   fun withoutSpokenWakeWord(text: String): String = nameInSpeech.replace(text, "модель")
+
+  private val wakePrefix = Regex("""^\s*(?:дип[\s-]*(?:сик|сек)|deep[\s-]*seek)(?=\s|[,!:])[,!:\s]+(.+)$""", RegexOption.IGNORE_CASE)
+  private val actionPrefix = Regex("""^(?:открой|откройте|запусти|зайди|нажми|выбери|найди|поищи|покажи|прочитай|построй|введи|включи|выключи|прокрути|запомни|выполни|стоп|останови|перейди|вызови)(?:\s|$)""", RegexOption.IGNORE_CASE)
+  /** Empty = isolated wake; null = no authorization to wake. Never forwards background speech. */
+  fun wakeCommand(text: String): String? {
+   if (isWakeWord(text)) return ""
+   val command = wakePrefix.matchEntire(text)?.groupValues?.get(1)?.trim() ?: return null
+   return command.takeIf { it.length in 1..500 && actionPrefix.containsMatchIn(it) }
+  }
 
   fun isWakeWord(text: String): Boolean =
    text.lowercase(Locale.ROOT).replace(nonWord, " ").trim() in wakeWords

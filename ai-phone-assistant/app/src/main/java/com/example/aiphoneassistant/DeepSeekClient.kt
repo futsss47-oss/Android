@@ -42,7 +42,16 @@ object DeepSeekClient {
  internal fun plan(base: String, token: String, command: String, history: List<DialogueTurn>,
   catalog: VoiceCatalog, cancellation: DialogueRequest? = null, alternatives: List<String> = emptyList(),
   afterSending: () -> Unit = {}): VoicePlan {
-  return decodePlan(request(base, token, planInput(command, history, catalog, alternatives), cancellation, afterSending), command, catalog)
+  val input=planInput(command,history,catalog,alternatives)
+  var payloadStarted=false
+  val result=try{request(base,token,input,cancellation,{payloadStarted=true},afterSending)}
+   catch(error:Exception){
+    // Reconnect only before the request body could be transmitted. No replay of a billed or ambiguous request.
+    if(payloadStarted || error !is java.net.ConnectException && error !is java.net.UnknownHostException && error !is java.net.SocketTimeoutException)throw error
+    Thread.sleep(400)
+    request(base,token,input,cancellation,{payloadStarted=true},afterSending)
+   }
+  return decodePlan(result,command,catalog)
  }
 
  internal fun planInput(command: String, history: List<DialogueTurn>, catalog: VoiceCatalog,
@@ -174,7 +183,7 @@ object DeepSeekClient {
  }
 
  private fun request(base: String, token: String, input: JSONObject, cancellation: DialogueRequest?,
-  afterSending: () -> Unit = {}): JSONObject {
+  beforePayload:()->Unit={},afterSending: () -> Unit = {}): JSONObject {
   val uri = android.net.Uri.parse(base.trim())
   require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.encodedAuthority?.contains("@") != true && uri.query == null && uri.fragment == null) { "Нужен HTTPS-адрес сервера" }
   require(token.isNotBlank()) { "Введите токен доступа к серверу" }
@@ -191,6 +200,8 @@ object DeepSeekClient {
   try {
    cancellation?.attach(connection)
    val payload = input.toString().toByteArray(Charsets.UTF_8)
+   connection.connect()
+   beforePayload()
    connection.outputStream.use { it.write(payload) }
    afterSending()
    val status = connection.responseCode

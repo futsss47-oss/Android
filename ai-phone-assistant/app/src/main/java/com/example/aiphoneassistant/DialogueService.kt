@@ -64,7 +64,7 @@ class DialogueService : Service() {
  private val reloadVoice = Runnable { if (active) initializeTts() }
  private var busy = false
  private val standby = DialogueStandby()
- private val standbyStatus = "Режим ожидания. Скажи «Дипсик»"
+ private val standbyStatus = "Режим ожидания. Скажи «Дипсик» или «Дипсик, открой Озон»"
  private var statusBeforeStandby = ""
  private val standbyTimer = Runnable {
   if (active && !busy && standby.expire(SystemClock.uptimeMillis())) {
@@ -84,6 +84,7 @@ class DialogueService : Service() {
 
  private fun armStandby() {
   captureCommandPcm = true
+  standby.setIdleTimeout(getSharedPreferences("assistant_controls", MODE_PRIVATE).getInt("idle_seconds", 5) * 1000L)
   standby.listen(SystemClock.uptimeMillis())
   scheduleStandby()
  }
@@ -312,9 +313,14 @@ class DialogueService : Service() {
   DialogueStandby.isWakeWord(text) || DialogueControls.isStop(text)
 
  private fun refineRecognition(hypothesis: String?, pcm: ShortArray?, session: Int, captureGeneration: Int) {
-  if (!active || busy) return
+  if (!active) return
   val vosk = recognizedTexts(hypothesis)
   val first = vosk.firstOrNull()
+  // Only an exact stop phrase is accepted while a request or action is running.
+  if (busy) {
+   if (waitingForSpeech == null && first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
+   return
+  }
   if (refinementInFlight) {
    // Vosk keeps listening for a local stop during native GigaAM inference, never for a second command.
    if (first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
@@ -358,18 +364,23 @@ class DialogueService : Service() {
   if (!active || busy) return
   val commandWindow = commandScreen?.window
   val first = vosk.firstOrNull()
-  val text = gigaText ?: first
-  val recognized = (listOfNotNull(text) + vosk).distinct().take(3)
-  if (standby.phase == DialogueStandby.Phase.STANDBY) {
-   // Standby speech never becomes lastRecognized, history, a TTS reply, or a request.
-   if (text != null && standby.wake(text, SystemClock.uptimeMillis())) {
-    captureCommandPcm = true
-    scheduleStandby()
-    update(listeningStatus(statusBeforeStandby, "Слушаю"))
-    statusBeforeStandby = ""
-   }
+  val raw = gigaText ?: first
+  val inStandby = standby.phase == DialogueStandby.Phase.STANDBY
+  val wake = raw?.let(DialogueStandby::wakeCommand)
+  if (inStandby) {
+   // Unrelated standby speech never reaches history or a network request.
+   if (wake == null || !standby.wake(raw.orEmpty(), SystemClock.uptimeMillis())) return
+   captureCommandPcm = true
+   scheduleStandby()
+   update(listeningStatus(statusBeforeStandby, "Слушаю"))
+   statusBeforeStandby = ""
+   if (wake.isEmpty()) return
+   // Only the explicit command suffix and the window observed at wake time are used.
+   handleRecognized(listOf(wake), null, false, PhoneAccessibilityService.instance?.screenStamp())
    return
   }
+  val text = wake?.takeIf(String::isNotEmpty) ?: raw
+  val recognized = (listOfNotNull(text) + vosk.map { DialogueStandby.wakeCommand(it)?.takeIf(String::isNotEmpty) ?: it }).distinct().take(3)
   if (text == null) {
    standby.partial(false, SystemClock.uptimeMillis())
    scheduleStandby()
@@ -392,7 +403,22 @@ class DialogueService : Service() {
   pendingPlan = null
   busy = true
   suspendStandby()
-  pauseCapture()
+  CarMode.mediaKey(text)?.let { speak(CarMode.media(this,it),localOnly=true);return }
+  if(CarMode.active(this) && ScreenCommand.key(text) in setOf("прочитай сообщения","прочитай входящие сообщения")){
+   val messages=CarNotifications.take();speak(if(messages.isEmpty())"Нет новых доступных сообщений." else messages.joinToString(". "),localOnly=true);return
+  }
+  if(ScreenCommand.key(text) in setOf("проанализируй экран через нейросеть","анализ снимка через нейросеть","проанализируй снимок экрана")){
+   val service=PhoneAccessibilityService.instance
+   if(service==null)speak("Управление экраном недоступно.",localOnly=true)
+   else runDeviceCommand("Получаю локальный снимок…"){current,done->VisionCapture.request(service,current,done)}
+   return
+  }
+  GestureCommand.parse(text)?.let { gesture ->
+   val service=PhoneAccessibilityService.instance
+   if(service==null)speak("Управление экраном недоступно.",localOnly=true)
+   else runDeviceCommand("Проверяю жест…"){current,done->LocalGestures.run(service,gesture,commandWindow,current,done)}
+   return
+  }
   val actions = PhoneActions(this)
   val askedMaps = mapChoice.also { mapChoice = null }
   val askedApps = appChoice.also { appChoice = null }
@@ -537,6 +563,22 @@ class DialogueService : Service() {
    if (local.action == "reply" && TripAppIdentity.destination(text) == null)
     tripCity.offer(openChoiceScope())
    propose(text, local)
+   return
+  }
+  val teach = Regex("""^Запомни сценарий\s+(.+?)\s*:\s*(.+)$""", RegexOption.IGNORE_CASE).matchEntire(resolved ?: text)
+  if(teach!=null) {
+   val name=teach.groupValues[1].trim();val recipe=teach.groupValues[2].trim()
+   if(name.length in 1..100 && WorkflowParser.parse(recipe)!=null) {
+    AssistantMemory(this).save(MemoryKind.WORKFLOWS,name,recipe)
+    speak("Сценарий «$name» сохранён на телефоне. Скажи «Выполни сценарий $name».",localOnly=true)
+   } else speak("Не сохранил: нужен явно названный безопасный сценарий.",localOnly=true)
+   return
+  }
+  actions.localWorkflow(resolved ?: text)?.let { workflow ->
+   lastPlanningStatus = "Локальный проверяемый план. DeepSeek не вызывался."
+   runDeviceCommand("Выполняю локальный сценарий…", timeoutMs = 60_000L) { current, done ->
+    actions.executeWorkflow(workflow, current, { progress -> if (current()) update(progress) }, done)
+   }
    return
   }
   val requiredSteps = CommandExpectations.required(resolved ?: text)
@@ -697,7 +739,7 @@ class DialogueService : Service() {
   }
  }
 
- private fun runDeviceCommand(progress: String,
+ private fun runDeviceCommand(progress: String, timeoutMs: Long = 20_000L,
   action: (isCurrent: () -> Boolean, done: (String) -> Unit) -> Unit) {
   val generation = ++actionGeneration
   val current = { active && generation == actionGeneration }
@@ -705,11 +747,12 @@ class DialogueService : Service() {
    if (current()) {
     actionGeneration++
     vpn.cancel()
+    PhoneAccessibilityService.instance?.cancelClick()
     speak("Не удалось подтвердить результат вовремя.")
    }
   }
   update(progress)
-  main.postDelayed(timer, 20_000)
+  main.postDelayed(timer, timeoutMs)
   fun complete(message: String) {
    if (!current()) return
    main.removeCallbacks(timer)
@@ -762,7 +805,6 @@ class DialogueService : Service() {
   val text = pendingText
   busy = true
   suspendStandby()
-  pauseCapture()
   val deadline = Runnable {
    if (active && generation == actionGeneration) {
     actionGeneration++
@@ -864,8 +906,31 @@ class DialogueService : Service() {
   if (!lastStatus.endsWith("\nСлушаю")) update("$lastStatus\nСлушаю")
  }
 
+ internal fun notifyCarMessage(){
+  main.post{
+   if(active && !busy && CarMode.active(this) && standby.phase==DialogueStandby.Phase.STANDBY){
+    val messages=CarNotifications.take()
+    if(messages.isNotEmpty())speak(messages.joinToString(". "),localOnly=true)
+   }
+  }
+ }
+ internal fun pauseCurrent() {
+  if (!active) return
+  actionGeneration++
+  refinementInFlight=false
+  cancelRequest()
+  PhoneAccessibilityService.instance?.cancelClick()
+  vpn.cancel()
+  pending=null;pendingPlan=null;deferredDraft.clear();screenButtons.clear()
+  waitingForSpeech=null
+  tts?.stop()
+  update("Действие остановлено. Скажи новую команду.")
+  resumeListening()
+ }
+ internal fun stopFromOverlay() = finish("Диалог завершён")
  private fun update(message: String) {
   lastStatus = message
+  PhoneAccessibilityService.instance?.updateAssistantOverlay(message,active)
   if (active) {
    val notificationText = when {
     standby.phase == DialogueStandby.Phase.STANDBY -> standbyStatus
@@ -889,6 +954,8 @@ class DialogueService : Service() {
    vpn.cancel()
   }
   active = false
+  VisionCapture.clear()
+  PhoneAccessibilityService.instance?.updateAssistantOverlay("",false)
   busy = false
   suspendStandby()
   statusBeforeStandby = ""
