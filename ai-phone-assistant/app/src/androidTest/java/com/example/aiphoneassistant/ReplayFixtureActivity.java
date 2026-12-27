@@ -136,7 +136,7 @@ public final class ReplayFixtureActivity extends Activity {
                 @Override protected void onDraw(Canvas canvas) {
                     if (!vision) { super.onDraw(canvas); return; }
                     // Keep the glyph patch independent of the emulator theme, tint, focus and elevation.
-                    canvas.drawColor(Color.WHITE);
+                    canvas.drawColor(Color.rgb(250, 242, 220));
                     Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                     p.setColor(Color.BLACK);
                     if (ocr) {
@@ -154,6 +154,7 @@ public final class ReplayFixtureActivity extends Activity {
             };
             button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             if (vision) {
+                button.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
                 button.setStateListAnimator(null);
                 button.setElevation(0f);
                 button.setClipToOutline(false);

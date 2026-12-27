@@ -327,6 +327,9 @@ internal object ScreenReplay {
   fun verifyAdaptive(mode: String, vision: Boolean, expected: String, expectedCalls: Int) {
    launch(mode)
    if (mode == "adaptive_icon") {
+    // Accessibility observes layout before the newly launched surface has necessarily committed its pixels.
+    // The first proof must test the fixture after a rendered frame, not activity-manager/semantic readiness.
+    ui.waitForIdle(350,3000)
     val pixelsDone = CountDownLatch(1)
     var pixelEvidence = "no callback"
     test.runOnMainSync {
@@ -344,7 +347,22 @@ internal object ScreenReplay {
         val values = if (x >= 0 && y >= 0 && x + area.width() <= bitmap.width && y + area.height() <= bitmap.height)
          IntArray(area.width() * area.height()).also { bitmap.getPixels(it,0,area.width(),x,y,area.width(),area.height()) }
         else intArrayOf()
+        // Test-only color marker; inspect only the synthetic fixture and report geometry, not pixels.
+        var left = bitmap.width; var top = bitmap.height; var right = -1; var bottom = -1
+        val scanY = minOf(200,bitmap.height)
+        val scanX = minOf(200,bitmap.width)
+        val probe = IntArray(scanX * scanY)
+        bitmap.getPixels(probe,0,scanX,0,0,scanX,scanY)
+        for (i in probe.indices) {
+         val color = probe[i]
+         val r = color shr 16 and 255; val g = color shr 8 and 255; val b = color and 255
+         if (r in 244..255 && g in 236..248 && b in 214..226) {
+          left = minOf(left,i % scanX); right = maxOf(right,i % scanX)
+          top = minOf(top,i / scanX); bottom = maxOf(bottom,i / scanX)
+         }
+        }
         "no SEARCH hit; frame=${snapshot.bounds}, button=$area, bitmap=${bitmap.width}x${bitmap.height}, " +
+         "markerPixels=[$left,$top,${right+1},${bottom+1}], " +
          "dark=${values.count { it and 255 < 70 }}, bright=${values.count { it and 255 > 230 }}"
        }
       },

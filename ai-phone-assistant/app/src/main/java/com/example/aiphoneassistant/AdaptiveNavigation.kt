@@ -59,8 +59,13 @@ internal class AdaptiveNavigation(
   main.post(object : Runnable {
    override fun run() {
     if (!current()) { finish("Служба недоступна."); return }
-    if (service.isForeground(pkg)) observe()
-    else if (SystemClock.elapsedRealtime() < until) main.postDelayed(this,200)
+    if (service.isForeground(pkg)) {
+     if (allowLocalVision && Build.VERSION.SDK_INT >= 34) {
+      // Accessibility layout can arrive before the new activity's pixels reach the compositor.
+      // Delay only this first observation; package, frame and node evidence are acquired afterwards.
+      main.postDelayed({ observe() },450)
+     } else observe()
+    } else if (SystemClock.elapsedRealtime() < until) main.postDelayed(this,200)
     else finish("Открытие приложения не подтверждено.")
    }
   })
