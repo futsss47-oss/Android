@@ -119,6 +119,12 @@ public final class ReplayFixtureActivity extends Activity {
         searchClicks = 0;
         final boolean ocr = mode.equals("adaptive_ocr");
         final boolean vision = ocr || mode.startsWith("adaptive_icon");
+        if (vision) {
+            // Keep the complete test glyph below overlaid decor/chrome on the 320×640 emulator.
+            // The real capture/matcher must still recognize the exact unlabeled node.
+            int safeTop = Math.round(120f * getResources().getDisplayMetrics().density);
+            surface.setPadding(surface.getPaddingLeft(), safeTop, surface.getPaddingRight(), surface.getPaddingBottom());
+        }
         final boolean uncertain = mode.equals("adaptive_uncertain");
         final boolean recovery = mode.equals("adaptive_replan");
         final View group = surface;

@@ -336,10 +336,14 @@ internal object ScreenReplay {
      val service = checkNotNull(PhoneAccessibilityService.instance)
      val snapshot = checkNotNull(VisibleScreen.snapshot(service))
      check(snapshot.buttons.size == 1) { "Visual fixture needs one unlabeled actionable button, got ${snapshot.buttons}" }
+     val safeTop = (120 * service.resources.displayMetrics.density).toInt()
+     check(snapshot.buttons.single().top - snapshot.bounds.top >= safeTop) {
+      "Visual fixture intersects top decor: ${snapshot.buttons.single()}"
+     }
      ScreenOcr.capture(service,snapshot.windowId,{ true },
       work = { bitmap ->
        val hit = VisibleScreen.findIcons(bitmap,snapshot).singleOrNull()
-       if (hit?.icon == VisualIconMatcher.Icon.SEARCH) "search"
+       if (hit?.icon == VisualIconMatcher.Icon.SEARCH && hit.bounds == snapshot.buttons.single()) "search"
        else {
         val area = snapshot.buttons.single()
         val x = area.left - snapshot.bounds.left
