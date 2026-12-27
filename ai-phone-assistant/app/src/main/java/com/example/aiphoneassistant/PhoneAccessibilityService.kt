@@ -15,10 +15,10 @@ class PhoneAccessibilityService : AccessibilityService() {
  internal fun highlightControl(bounds:android.graphics.Rect) = assistantOverlay.highlight(bounds)
  override fun onServiceConnected() { super.onServiceConnected(); instance = this }
  private var adaptive:AdaptiveNavigation?=null
- internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String):Boolean{
+ internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean):Boolean{
   if(adaptive!=null||recorder!=null||DialogueService.instance!=null)return false
   if(!assistantOverlay.recordStatus("Автономная навигация · 0/5",{adaptive?.cancel()},{adaptive?.cancel()}))return false
-  val task=AdaptiveNavigation(this,app,goal,
+  val task=AdaptiveNavigation(this,app,goal,allowLocalVision,
    {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()})},
    {summary->
     adaptive=null;assistantOverlay.hideRecording()

@@ -5,7 +5,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 
 internal object VisibleScreen {
- data class Snapshot(val pkg: String, val windowId: Int, val bounds: Rect, val labels: List<String>, val buttons: List<Rect>)
+ data class Snapshot(val pkg: String, val windowId: Int, val bounds: Rect, val labels: List<String>, val buttons: List<Rect>, val wideButtons: Boolean = false)
  data class Hit(val icon: VisualIconMatcher.Icon, val bounds: Rect)
 
  private val validationLabels = setOf("оплата", "оплатить", "купить", "заказать", "оформить заказ", "отправить", "удалить", "подтвердить")
@@ -21,13 +21,19 @@ internal object VisibleScreen {
   return false
  }
 
- private fun candidate(node: AccessibilityNodeInfo, pkg: String, density: Float): Rect? {
+ private fun candidate(node: AccessibilityNodeInfo, pkg: String, density: Float, wide: Boolean): Rect? {
   if (!node.isVisibleToUser || !node.isEnabled || !node.isClickable ||
    node.packageName?.toString() != pkg || !node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } ||
    nameInDescendants(node)) return null
+  if (wide && node.className?.toString()?.let { it.endsWith("Button") || it.endsWith("TextView") } != true)
+   return null
   val r = Rect().apply { node.getBoundsInScreen(this) }
   val minimum = (24*density).toInt().coerceAtLeast(12)
   val maximum = (84*density).toInt().coerceAtMost(220)
+  if (wide) {
+   val maxWidth = (280*density).toInt().coerceAtMost(720)
+   return r.takeIf { it.width() in minimum..maxWidth && it.height() in minimum..maximum }
+  }
   return r.takeIf { it.width() in minimum..maximum && it.height() in minimum..maximum &&
    maxOf(it.width(),it.height()) <= minOf(it.width(),it.height())*1.5 }
  }
@@ -41,7 +47,7 @@ internal object VisibleScreen {
   return Rect().apply { root.getBoundsInScreen(this) }
  }
 
- fun snapshot(service: PhoneAccessibilityService): Snapshot? {
+ fun snapshot(service: PhoneAccessibilityService, wide: Boolean = false): Snapshot? {
   val root = service.rootInActiveWindow ?: return null
   return try {
    val pkg = root.packageName?.toString() ?: return null
@@ -62,7 +68,7 @@ internal object VisibleScreen {
      if (text.size >= 24) break
      text += label.take(100)
     }
-    candidate(node,pkg,service.resources.displayMetrics.density)?.let {
+    candidate(node,pkg,service.resources.displayMetrics.density,wide)?.let {
      if (bounds.contains(it)) buttons += it
     }
     for (i in 0 until node.childCount) {
@@ -74,7 +80,7 @@ internal object VisibleScreen {
    walk(root,0)
    val safe = !sensitive && !incomplete && buttons.size <= 32 &&
     pkg !in setOf("android","com.android.systemui","com.android.settings","com.android.permissioncontroller")
-   Snapshot(pkg,windowId,bounds,text.toList(),if (safe) buttons else emptyList())
+   Snapshot(pkg,windowId,bounds,text.toList(),if (safe) buttons else emptyList(),wide)
   } finally { root.recycle() }
  }
 
@@ -120,16 +126,21 @@ internal object VisibleScreen {
  }
 
  fun tryClick(service: PhoneAccessibilityService,expected: Snapshot,bounds: Rect,
-  beforeClick: () -> Boolean = { true }): Boolean {
-  if (!isSameForeground(service,expected)) return false
-  val root = service.rootInActiveWindow ?: return false
+  beforeClick: () -> Boolean = { true }): Boolean
+   = dispatchClick(service, expected, bounds, beforeClick) == NavigationDispatch.DISPATCHED
+
+ fun dispatchClick(service: PhoneAccessibilityService, expected: Snapshot, bounds: Rect,
+  beforeClick: () -> Boolean): NavigationDispatch {
+  val refused = NavigationDispatch.NOT_DISPATCHED
+  if (!isSameForeground(service,expected)) return refused
+  val root = service.rootInActiveWindow ?: return refused
   val matches = mutableListOf<AccessibilityNodeInfo>()
   var visited = 0
   var incomplete = false
   fun walk(node: AccessibilityNodeInfo,depth: Int) {
    if (!node.isVisibleToUser || node.windowId != expected.windowId || node.packageName?.toString() != expected.pkg) return
    if (++visited > 500 || depth > 30) { incomplete = true; return }
-   if (candidate(node,expected.pkg,service.resources.displayMetrics.density)==bounds) matches += AccessibilityNodeInfo.obtain(node)
+   if (candidate(node,expected.pkg,service.resources.displayMetrics.density,expected.wideButtons)==bounds) matches += AccessibilityNodeInfo.obtain(node)
    for (i in 0 until node.childCount) {
     if (incomplete || matches.size > 1) break
     val child = node.getChild(i) ?: continue
@@ -139,9 +150,9 @@ internal object VisibleScreen {
   return try {
    walk(root,0)
    val match = matches.singleOrNull()
-   !incomplete && match != null && match.refresh() &&
-    candidate(match,expected.pkg,service.resources.displayMetrics.density) == bounds && beforeClick() &&
-    runCatching { match.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+   if (incomplete || match == null || !match.refresh() ||
+    candidate(match,expected.pkg,service.resources.displayMetrics.density,expected.wideButtons) != bounds || !beforeClick()) refused
+   else LocalScreenState.dispatchClick(match)
   } finally { matches.forEach { it.recycle() }; root.recycle() }
  }
 }

@@ -135,22 +135,38 @@ internal object LocalScreenState {
   } finally { root.recycle() }
  }
 
- fun clickNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): Boolean {
-  val latest = capture(service) ?: return false
-  if (!sameActionable(proof, latest) || chosen !in latest.controls) return false
-  val parts = chosen.path.split(".").drop(1).map { it.toIntOrNull() ?: return false }
-  var node = service.rootInActiveWindow ?: return false
+ fun clickNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): Boolean =
+  dispatchNamed(service, proof, chosen) == NavigationDispatch.DISPATCHED
+
+ fun dispatchNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): NavigationDispatch {
+  val refused = NavigationDispatch.NOT_DISPATCHED
+  val latest = capture(service) ?: return refused
+  if (!sameActionable(proof, latest) || chosen !in latest.controls) return refused
+  val parts = chosen.path.split(".").drop(1).map { it.toIntOrNull() ?: return refused }
+  var node = service.rootInActiveWindow ?: return refused
   try {
    for (idx in parts) {
-    val next = node.getChild(idx) ?: return false
+    val next = node.getChild(idx) ?: return refused
     node.recycle()
     node = next
    }
-   return node.refresh() && service.screenStamp() == proof.stamp && id(node) == chosen.id && nodeBounds(node) == chosen.bounds &&
-    node.isEnabled && !node.isEditable && !node.isPassword && !node.isCheckable && node.isVisibleToUser &&
-    node.isClickable && readLabels(node).any { it == chosen.label && safeLabel(it, proof.stamp.window.packageName) } &&
-    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+   if (!node.refresh() || service.screenStamp() != proof.stamp || id(node) != chosen.id || nodeBounds(node) != chosen.bounds ||
+    !node.isEnabled || node.isEditable || node.isPassword || node.isCheckable || !node.isVisibleToUser ||
+    !node.isClickable || !readLabels(node).any { it == chosen.label && safeLabel(it, proof.stamp.window.packageName) }) return refused
+   return dispatchClick(node)
   } finally { node.recycle() }
+ }
+
+ // The catch only surrounds the dispatch; never turn a dispatch error into a retryable preflight rejection.
+ fun dispatchClick(node: AccessibilityNodeInfo): NavigationDispatch = runCatching {
+  if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) NavigationDispatch.DISPATCHED
+  else NavigationDispatch.UNCERTAIN
+ }.getOrDefault(NavigationDispatch.UNCERTAIN)
+
+ fun sensitiveScreenshotText(value: String): Boolean {
+  val normalized = ScreenCommand.key(value)
+  return privateLabels.containsMatchIn(normalized) || adLabels.containsMatchIn(normalized) ||
+   DropdownCommand.blockingText(value) || !ScreenCommand.isNavigationLabel(value)
  }
 
  fun sameActionable(before: LocalScreenTree, after: LocalScreenTree) =

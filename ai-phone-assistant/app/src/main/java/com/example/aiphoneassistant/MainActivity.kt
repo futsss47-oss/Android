@@ -134,17 +134,23 @@ class MainActivity : Activity() {
   if(DialogueService.instance!=null || aiBusy || deviceBusy){result.text="Останови текущую команду или диалог.";return}
   val goal=EditText(this).apply{hint="Например: открой фильтры товаров";maxLines=3}
   AlertDialog.Builder(this).setTitle("Ограниченная автономная задача").setMessage(
-   "Помощник будет наблюдать один выбранный экран, передавать DeepSeek твою цель и только безопасные названия кнопок навигации. До пяти переходов, без покупок, сообщений, входа, полей или снимков. Остановить можно кнопкой на экране."
+   "Помощник будет наблюдать один выбранный экран, передавать DeepSeek твою цель и только безопасные названия кнопок навигации. До пяти подтверждённых переходов, без покупок, сообщений, входа и ввода в поля. Остановить можно кнопкой на экране."
   ).setView(goal).setNegativeButton("Отмена",null).setPositiveButton("Выбрать приложение"){_,_->
    val raw=goal.text.toString().trim()
    if(raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw)){result.text="Назови только безопасную навигационную цель.";return@setPositiveButton}
    val apps=actions.installedApps().filter{it.component.packageName!=packageName&&!DropdownCommand.blockedPackage(it.component.packageName)}
    AlertDialog.Builder(this).setTitle("Выбери одно приложение").setItems(apps.map{it.label}.toTypedArray()){_,index->
     val app=apps[index]
+    val vision = CheckBox(this).apply {
+     text = "Распознавать кнопки на снимках локально (Android 14+)"
+     isChecked = false
+     isEnabled = Build.VERSION.SDK_INT >= 34
+    }
     AlertDialog.Builder(this).setTitle("Разрешить задачу?")
-     .setMessage("Цель: $raw\nПриложение: ${app.label}\nПередать DeepSeek цель и видимые безопасные названия кнопок в каждом из максимум пяти шагов?")
+     .setMessage("Цель: $raw\nПриложение: ${app.label}\nDeepSeek получит цель и разрешённые названия кнопок. При смене экрана до нажатия — не больше двух новых планов. Если включить распознавание, снимки обрабатываются на телефоне и не сохраняются и не отправляются.")
+     .setView(vision)
      .setNegativeButton("Не начинать",null).setPositiveButton("Разрешаю"){_,_->
-      if(!service.startAdaptive(app,raw))result.text="Не удалось начать. Проверь, что управление экраном включено."
+      if(!service.startAdaptive(app,raw,vision.isChecked))result.text="Не удалось начать. Проверь, что управление экраном включено."
      }.show()
    }.setNegativeButton("Отмена",null).show()
   }.show()

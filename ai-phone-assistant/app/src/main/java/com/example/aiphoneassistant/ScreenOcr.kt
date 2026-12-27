@@ -116,7 +116,39 @@ internal object ScreenOcr {
   }
  }
 
- private fun recognizeWords(context: Context,image: Bitmap,offsetX: Int,offsetY: Int): List<TaxiOcrGeometry.Word> =
+ data class NavigationHit(val label: String, val bounds: Rect, val wide: Boolean)
+
+ /** Only fixed labels leave this parser; raw OCR, pixels and geometry stay on this device. */
+ fun navigationHits(context: Context, image: Bitmap, icons: VisibleScreen.Snapshot,
+  textButtons: VisibleScreen.Snapshot): List<NavigationHit>? {
+  if (icons.bounds != textButtons.bounds || image.width != icons.bounds.width() ||
+   image.height != icons.bounds.height()) return null
+  val words = recognizeWords(context,image,icons.bounds.left,icons.bounds.top,failClosed = true)
+  if (words.isNotEmpty() && LocalScreenState.sensitiveScreenshotText(words.joinToString(" ") { it.value }))
+   return null
+  val iconHits = VisibleScreen.findIcons(image,icons).mapNotNull { hit ->
+   if (icons.buttons.count { it == hit.bounds } != 1) return@mapNotNull null
+   when (hit.icon) {
+    VisualIconMatcher.Icon.SEARCH -> NavigationHit("Поиск",hit.bounds,false)
+    VisualIconMatcher.Icon.SETTINGS -> NavigationHit("Настройки",hit.bounds,false)
+    else -> null
+   }
+  }
+  val textHits = textButtons.buttons.mapNotNull { rect ->
+   if (textButtons.buttons.count { it == rect } != 1) return@mapNotNull null
+   val box = TaxiOcrGeometry.Box(rect.left,rect.top,rect.right,rect.bottom)
+   val inside = words.filter { box.overlaps(it.box) }
+   val word = inside.singleOrNull()?.takeIf {
+    box.contains(it.box) && it.confidence.isFinite() && it.confidence >= 86f
+   } ?: return@mapNotNull null
+   NavigationVisionLabels.label(word.value)?.let { NavigationHit(it,rect,true) }
+  }
+  val hits = (iconHits + textHits).distinctBy { it.label to it.bounds }
+  // Conflicting labels or overlapping actionable regions cannot identify a unique node.
+  return hits.filter { hit -> hits.none { other -> other != hit && Rect.intersects(other.bounds,hit.bounds) } }
+ }
+
+ private fun recognizeWords(context: Context,image: Bitmap,offsetX: Int,offsetY: Int,failClosed: Boolean = false): List<TaxiOcrGeometry.Word> =
   withTess(context,image) { tess ->
    tess.getUTF8Text() // Populate the result iterator.
    val iterator = tess.getResultIterator() ?: return@withTess emptyList()
@@ -125,11 +157,11 @@ internal object ScreenOcr {
     val words = mutableListOf<TaxiOcrGeometry.Word>()
     iterator.begin()
     do {
-     if (words.size >= 192) return@withTess emptyList()
+     if (words.size >= 192) { check(!failClosed); return@withTess emptyList() }
      val value = iterator.getUTF8Text(level)?.trim().orEmpty()
      if (value.isBlank()) continue
-     val box = iterator.getBoundingRect(level) ?: return@withTess emptyList()
-     if (box.isEmpty || value.length > 100) return@withTess emptyList()
+     val box = iterator.getBoundingRect(level) ?: run { check(!failClosed); return@withTess emptyList() }
+     if (box.isEmpty || value.length > 100) { check(!failClosed); return@withTess emptyList() }
      words += TaxiOcrGeometry.Word(TaxiOcrGeometry.Box(box.left+offsetX,box.top+offsetY,
       box.right+offsetX,box.bottom+offsetY),value,iterator.confidence(level))
     } while (iterator.next(level))

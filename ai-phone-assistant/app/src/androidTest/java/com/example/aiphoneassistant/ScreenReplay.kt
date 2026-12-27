@@ -324,6 +324,84 @@ internal object ScreenReplay {
   verifyLocalWorkflow("search_old","clicks=1;writes=0",false)
   verifyLocalWorkflow("search_advert","clicks=1;writes=0",false)
   verifyLocalWorkflow("search_late","clicks=1;writes=1;value=чай",true)
+  fun verifyAdaptive(mode: String, vision: Boolean, expected: String, expectedCalls: Int) {
+   launch(mode)
+   val outcome = CountDownLatch(1)
+   val calls = java.util.concurrent.atomic.AtomicInteger()
+   var summary = ""
+   var task: AdaptiveNavigation? = null
+   test.runOnMainSync {
+    task = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,"Открой поиск",
+     vision,{}, { summary = it; outcome.countDown() },planForReplay = { prompt,_ ->
+      val step = calls.incrementAndGet()
+      val label = when {
+       mode == "adaptive_replan" && step == 1 -> {
+        check("Поиск" in prompt)
+        check(waitFor(32) { marker() == "$mode:ready" })
+        "Поиск"
+       }
+       mode == "adaptive_replan" && step == 2 -> {
+        check("Фильтры" in prompt && "Поиск" !in prompt.substringAfter("навигации:"))
+        "Фильтры"
+       }
+       mode == "adaptive_ocr" && step == 1 -> {
+        check("Фильтры" in prompt)
+        check("ФИЛЬТРЫ" !in prompt && "RESULT=" !in prompt)
+        "Фильтры"
+       }
+       step == 1 -> {
+        check("Поиск" in prompt)
+        check("RESULT=" !in prompt && "adaptive_icon" !in prompt)
+        "Поиск"
+       }
+       else -> null
+      }
+      if (label == null) VoicePlan("reply",fixtureApp,"","","")
+      else VoicePlan("click",fixtureApp,label,"","")
+     })
+    checkNotNull(task).start()
+   }
+   if (!outcome.await(18,TimeUnit.SECONDS)) {
+    test.runOnMainSync { task?.cancel() }
+    error("Adaptive timeout for $mode, marker=${marker()}")
+   }
+   check(marker() == "$mode:$expected" && calls.get() == expectedCalls) {
+    "Adaptive $mode marker=${marker()}, calls=${calls.get()}, summary=$summary"
+   }
+   if (mode == "adaptive_uncertain") check(summary.contains("не подтвердил нажатие")) { summary }
+   outcomes += mode
+   report(mode)
+  }
+  verifyAdaptive("adaptive_replan",false,"clicks=1",3)
+  verifyAdaptive("adaptive_uncertain",false,"clicks=1",1)
+  verifyAdaptive("adaptive_icon",true,"clicks=1",2)
+  verifyAdaptive("adaptive_ocr",true,"clicks=1",2)
+  verifyAdaptive("adaptive_icon_duplicates",true,"none",0)
+  verifyAdaptive("adaptive_icon_secure",true,"none",0)
+  launch("unique")
+  val pending = CountDownLatch(1)
+  val release = CountDownLatch(1)
+  val callbackReturned = CountDownLatch(1)
+  var cancelledTask: AdaptiveNavigation? = null
+  var cancellation = ""
+  test.runOnMainSync {
+   cancelledTask = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,"Открой поиск",
+    false,{}, { cancellation = it },planForReplay = { _,_ ->
+     pending.countDown()
+     release.await(5,TimeUnit.SECONDS)
+     callbackReturned.countDown()
+     VoicePlan("click",fixtureApp,"Поиск","","")
+    })
+   checkNotNull(cancelledTask).start()
+  }
+  check(pending.await(4,TimeUnit.SECONDS)) { "No pending planner callback to cancel" }
+  test.runOnMainSync { checkNotNull(cancelledTask).cancel() }
+  release.countDown()
+  check(callbackReturned.await(4,TimeUnit.SECONDS))
+  SystemClock.sleep(350)
+  check(marker() == "unique:none" && cancellation.contains("остановлена")) { "Cancelled task acted: ${marker()}" }
+  outcomes += "adaptive_cancel_pending"
+  report("adaptive_cancel_pending")
   return outcomes.joinToString(", ")
  }
 }

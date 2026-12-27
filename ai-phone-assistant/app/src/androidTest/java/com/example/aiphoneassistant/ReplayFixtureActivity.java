@@ -2,12 +2,16 @@ package com.example.aiphoneassistant;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -111,9 +115,68 @@ public final class ReplayFixtureActivity extends Activity {
         surface.addView(button);
     }
 
+    private void adaptiveFixture() {
+        searchClicks = 0;
+        final boolean ocr = mode.equals("adaptive_ocr");
+        final boolean vision = ocr || mode.startsWith("adaptive_icon");
+        final boolean uncertain = mode.equals("adaptive_uncertain");
+        final boolean recovery = mode.equals("adaptive_replan");
+        final View group = surface;
+        final int count = mode.equals("adaptive_icon_duplicates") ? 2 : 1;
+        for (int i = 0; i < count; i++) {
+            Button button = new Button(this) {
+                @Override public boolean performAccessibilityAction(int action, Bundle args) {
+                    if (uncertain && action == AccessibilityNodeInfo.ACTION_CLICK) {
+                        report("clicks=" + (++searchClicks));
+                        setText("Каталог");
+                        return false;
+                    }
+                    return super.performAccessibilityAction(action, args);
+                }
+                @Override protected void onDraw(Canvas canvas) {
+                    super.onDraw(canvas);
+                    if (!vision) return;
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    p.setColor(Color.BLACK);
+                    if (ocr) {
+                        p.setTextAlign(Paint.Align.CENTER);
+                        p.setTextSize(getHeight() * 0.53f);
+                        canvas.drawText("ФИЛЬТРЫ", getWidth() / 2f, getHeight() * 0.67f, p);
+                        return;
+                    }
+                    p.setStyle(Paint.Style.STROKE);
+                    float u = getWidth() / 40f;
+                    p.setStrokeWidth(2.3f * u);
+                    canvas.drawCircle(17f * u, 17f * u, 8.8f * u, p);
+                    canvas.drawLine(23.3f * u, 23.3f * u, 32f * u, 32f * u, p);
+                }
+            };
+            button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            if (vision) button.setBackgroundColor(Color.WHITE);
+            else button.setText("Поиск");
+            button.setOnClickListener(v -> {
+                if (surface != group) return;
+                report("clicks=" + (++searchClicks));
+                surface.removeView(button);
+                button("Каталог", "unexpected second click");
+            });
+            if (vision) {
+                int side = Math.round(54f * getResources().getDisplayMetrics().density);
+                surface.addView(button, new LinearLayout.LayoutParams(ocr ? side * 3 : side, side));
+            } else surface.addView(button);
+            if (recovery) button.postDelayed(() -> {
+                if (surface != group) return;
+                button.setText("Фильтры");
+                report("ready");
+            }, 1700);
+        }
+    }
+
     private void render() {
         mode = getIntent().getStringExtra("mode");
         if (mode == null) mode = "unique";
+        if (mode.equals("adaptive_icon_secure")) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         surface = new LinearLayout(this);
         surface.setOrientation(LinearLayout.VERTICAL);
         surface.setPadding(16, 16, 16, 16);
@@ -132,6 +195,14 @@ public final class ReplayFixtureActivity extends Activity {
             case "search_advert":
             case "search_late":
                 searchFixture();
+                break;
+            case "adaptive_replan":
+            case "adaptive_uncertain":
+            case "adaptive_icon":
+            case "adaptive_icon_duplicates":
+            case "adaptive_icon_secure":
+            case "adaptive_ocr":
+                adaptiveFixture();
                 break;
             case "controls_fresh":
             case "controls_changed":
