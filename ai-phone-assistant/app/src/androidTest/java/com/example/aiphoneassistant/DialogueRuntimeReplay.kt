@@ -1,6 +1,16 @@
 package com.example.aiphoneassistant
 
+import android.Manifest
 import android.app.Instrumentation
+import android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
@@ -18,10 +28,18 @@ internal object DialogueRuntimeReplay {
   fun field(name:String)=chip.getDeclaredField(name).apply { isAccessible = true }
   val factory=chip.getDeclaredMethod("listenerFor",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,String::class.java)
    .apply { isAccessible = true }
-  fun waitFor(predicate:()->Boolean) { repeat(450){ if(predicate())return;SystemClock.sleep(120) };error("Service start/stop timed out") }
-  var failure:Throwable?=null
+  fun waitFor(label:String,limitMs:Long,predicate:()->Boolean) {
+   val deadline=SystemClock.elapsedRealtime()+limitMs
+   do { if(predicate())return;SystemClock.sleep(120) } while(SystemClock.elapsedRealtime()<deadline)
+   error("Timed out: $label. Dialogue status: ${DialogueService.lastStatus.take(200)}")
+  }
+  val handler=Handler(Looper.getMainLooper())
   fun ui(block:()->Unit) {
-   test.runOnMainSync { try {block()} catch(t:Throwable){ failure=t } }
+   val done=CountDownLatch(1)
+   var failure:Throwable?=null
+   val step=Runnable { try {block()} catch(t:Throwable){ failure=t } finally {done.countDown()} }
+   check(handler.post(step))
+   if(!done.await(12,TimeUnit.SECONDS)){handler.removeCallbacks(step);error("Main thread did not complete replay step")}
    failure?.let { throw it }
   }
   fun json(text:String)=JSONObject().put("text",text).toString()
@@ -30,17 +48,38 @@ internal object DialogueRuntimeReplay {
   check(prefs.getString("url","").isNullOrBlank() && prefs.getString("token","").isNullOrBlank()) {
    "This replay is only for a fresh offline emulator"
   }
-  val activity=test.startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-  // Use the ordinary on-screen service toggle, not a headless mic start.
-  fun button(v:android.view.View):android.widget.Button? {
-   if(v is android.widget.Button && v.text.toString()=="Начать диалог")return v
-   if(v is android.view.ViewGroup) for(i in 0 until v.childCount) { button(v.getChildAt(i))?.let{return it} }
-   return null
-  }
+  check(ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+   { "Grant microphone permission to the disposable test app before replay" }
+  if(Build.VERSION.SDK_INT>=33)check(ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+   { "Grant notification permission to the disposable test app before replay" }
+  val automation=test.getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+  // Instrumentation.startActivitySync waits for onCreate, which task reuse can skip. Request
+  // a fresh activity task (preserve app data), then observe the actual visible package/button.
+  val launch=ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+   "am start -f 0x10008000 -n ${ctx.packageName}/.MainActivity")).bufferedReader().use {it.readText()}
+  check(!launch.contains("Error")) { "MainActivity launch failed: ${launch.take(180)}" }
   try {
-   ui { checkNotNull(button(activity.window.decorView)).performClick() }
-   waitFor { DialogueService.instance != null && DialogueService.recognitionModelStatus.isNotEmpty() &&
-    field("recognitionGeneration").getInt(DialogueService.instance) > 0 }
+   waitFor("Start dialogue button",12_000) {
+    val root=automation.rootInActiveWindow ?: return@waitFor false
+    try {
+     if(root.packageName?.toString()!=ctx.packageName)return@waitFor false
+     val hits=root.findAccessibilityNodeInfosByText("Начать диалог")
+     try {
+      val button=hits.singleOrNull { it.text?.toString()=="Начать диалог" && it.isVisibleToUser && it.isEnabled && it.isClickable }
+       ?: return@waitFor false
+      // Attempt only once: an unconfirmed dispatch must never toggle the service twice.
+      check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Android did not confirm the dialogue toggle" }
+      true
+     } finally {hits.forEach {it.recycle()}}
+    } finally {root.recycle()}
+   }
+   waitFor("Real microphone service ready",48_000) {
+    var ready=false
+    ui { val s=DialogueService.instance
+     ready=s!=null && DialogueService.recognitionModelStatus.isNotEmpty() && field("recognitionGeneration").getInt(s)>0
+    }
+    ready
+   }
    val service=checkNotNull(DialogueService.instance)
    val machine=field("turns").get(service) as DialogueTurnMachine
    fun listener(id:String?=null)=factory.invoke(service,field("sessionGeneration").getInt(service),
@@ -101,12 +140,11 @@ internal object DialogueRuntimeReplay {
      DialogueService.lastStatus.contains("Не повторяю")) { "Dispatched action was repeated" }
     listener().onResult(json("стоп"))
    }
-   waitFor { DialogueService.instance==null }
+   waitFor("VOICE stop",5_000) { var stopped=false; ui {stopped=DialogueService.instance==null}; stopped }
    return "echo, partial, amendment, stale, overlap, uncertain, stop"
   } finally {
    ui {
     ctx.stopService(Intent(ctx,DialogueService::class.java))
-    activity.finish()
    }
   }
  }

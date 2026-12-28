@@ -139,7 +139,7 @@ jobs:
         with:
           name: AIPhoneAssistant-release-apk
           path: previous
-          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-natural-dialogue' && '52220079956') || (github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' && '52219360396') || (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '52213627914') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52213473323') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
+          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-natural-dialogue' && '52221855364') || (github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' && '52219360396') || (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '52213627914') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52213473323') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
@@ -212,8 +212,4 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 360
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: >-
-            bash ai-phone-assistant/tests/screen-replay.sh &&
-            if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-natural-dialogue ]]; then
-              bash ai-phone-assistant/tests/dialogue-runtime-replay.sh;
-            fi
+          script: bash ai-phone-assistant/tests/screen-replay.sh && bash ai-phone-assistant/tests/dialogue-runtime-replay.sh
