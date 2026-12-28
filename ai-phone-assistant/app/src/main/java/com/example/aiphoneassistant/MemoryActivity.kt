@@ -22,6 +22,11 @@ class MemoryActivity : Activity() {
   content.addView(TextView(this).apply { text = "Память помощника"; textSize = 24f })
   for (kind in MemoryKind.entries) {
    content.addView(TextView(this).apply { text = kind.title; textSize = 19f })
+   if (kind == MemoryKind.APPS) content.addView(Button(this).apply {
+    text = "Проверить название"
+    isAllCaps = false
+    setOnClickListener { checkAppName() }
+   })
    for ((alias, value) in memory.entries(kind)) {
     val label = if (kind == MemoryKind.APPS) actions.appLabel(value) else value
     content.addView(Button(this).apply {
@@ -42,6 +47,24 @@ class MemoryActivity : Activity() {
    })
   }
   setContentView(ScrollView(this).apply { addView(content) })
+ }
+
+ private fun checkAppName() {
+  val input = EditText(this).apply { hint = "Например, Озон"; setSingleLine() }
+  AlertDialog.Builder(this).setTitle("Как ты называешь приложение?")
+   .setView(input).setNegativeButton("Отмена", null).setPositiveButton("Проверить") { _, _ ->
+    val name = input.text.toString().trim()
+    val apps = actions.installedApps()
+    val match = if (name.isBlank()) null else actions.lookupLaunch("Открой приложение $name", catalog = apps)
+    val details = when {
+     match == null -> "Введи только название приложения."
+     match.matches.isEmpty() -> match.message
+     else -> (if (match.automatic) "Точное совпадение" else "Нужен выбор") + "\n\n" +
+      match.matches.take(8).joinToString("\n\n") { "${it.label}\n${it.component.packageName}" }
+    }
+    AlertDialog.Builder(this).setTitle("Ярлыков на телефоне — ${apps.size}")
+     .setMessage(details).setPositiveButton("Закрыть", null).show()
+   }.show()
  }
 
  private fun edit(kind: MemoryKind, oldAlias: String? = null, oldValue: String = "") {
@@ -77,7 +100,7 @@ class MemoryActivity : Activity() {
      val apps = actions.installedApps()
      if (apps.isEmpty()) { alias.error = "Не найдены приложения"; return@setOnClickListener }
      AlertDialog.Builder(this).setTitle("Приложение")
-      .setItems(apps.map { it.label }.toTypedArray()) { _, index ->
+      .setItems(apps.map { "${it.label} · ${it.component.packageName}" }.toTypedArray()) { _, index ->
        memory.save(kind, key, apps[index].component.flattenToString())
        dialog.dismiss()
        render()

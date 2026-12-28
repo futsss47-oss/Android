@@ -360,7 +360,7 @@ class DialogueService : Service() {
  }
 
  private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean,
-  commandScreen: LocalScreenStamp?) {
+  commandScreen: LocalScreenStamp?, wakeOptions: List<String> = emptyList()) {
   if (!active || busy) return
   val commandWindow = commandScreen?.window
   val first = vosk.firstOrNull()
@@ -376,7 +376,9 @@ class DialogueService : Service() {
    statusBeforeStandby = ""
    if (wake.isEmpty()) return
    // Only the explicit command suffix and the window observed at wake time are used.
-   handleRecognized(listOf(wake), null, false, PhoneAccessibilityService.instance?.screenStamp())
+   val launchOptions = vosk.drop(1).mapNotNull(DialogueStandby::wakeCommand)
+    .filter { it.isNotBlank() && ScreenCommand.launchTarget(it) != null }
+   handleRecognized(listOf(wake), null, false, PhoneAccessibilityService.instance?.screenStamp(), launchOptions)
    return
   }
   val text = wake?.takeIf(String::isNotEmpty) ?: raw
@@ -604,33 +606,33 @@ class DialogueService : Service() {
    is PhoneActions.SpecialAppLaunch.Open -> { propose(text, app.plan); return }
    is PhoneActions.SpecialAppLaunch.Message -> { respond(text, app.text); return }
   }
-  val rememberedApp = if (requiredSteps == null) actions.rememberedLaunch(resolved ?: text) else null
-  if (rememberedApp != null) {
-   propose(text, rememberedApp)
-   return
-  }
-  val alias = ScreenCommand.launchTarget(text)
-  if (alias != null && requiredSteps == null) {
-   val candidates = actions.spokenAppCandidates(alias)
-   val remembered = AssistantMemory(this).get(MemoryKind.APPS, alias)
-   val preferred = candidates.singleOrNull { it.component.flattenToString() == remembered }
-   val exact = preferred ?: candidates.singleOrNull()
-   if (exact != null) {
-    propose(text, VoicePlan("open_app", exact, "", "", ""))
-    return
-   }
-   val ambiguous = actions.exactVoiceAppChoices(alias).take(3)
-   if (ambiguous.size > 1) {
-    appChoice = SpokenChoice(null, ambiguous, openChoiceScope())
-    val options = ambiguous.mapIndexed { index, app ->
-     val source = when {
-      app.component.packageName.startsWith("com.samsung.") -> "Samsung"
-      app.component.packageName.startsWith("com.google.") -> "Google"
-      else -> app.component.packageName
+  if (requiredSteps == null) {
+   val lookup = actions.lookupLaunch(resolved ?: text, if (resolved == null) recognized.drop(1) + wakeOptions else emptyList())
+   if (lookup != null) {
+    lastPlanningStatus = "Ищу приложение на телефоне. DeepSeek не вызывался."
+    val options = lookup.matches.take(3)
+    when {
+     lookup.automatic -> propose(text, VoicePlan("open_app", options.single(), "", "", ""))
+     options.isEmpty() -> speak(lookup.message, localOnly = true)
+     else -> {
+      val scope = openChoiceScope()
+      if (scope.window == null) {
+       speak("Для выбора голосом включи управление экраном или введи команду в помощнике.", localOnly = true)
+       return
+      }
+      appChoice = SpokenChoice(null, options, scope)
+      val labels = options.mapIndexed { index, app ->
+       val source = when {
+        options.count { spokenKey(it.label) == spokenKey(app.label) } == 1 -> ""
+        app.component.packageName.startsWith("com.samsung.") -> " Samsung"
+        app.component.packageName.startsWith("com.google.") -> " Google"
+        else -> " " + app.component.packageName
+       }
+       "${index + 1}. ${app.label}$source"
+      }.joinToString(", ")
+      speak("Я услышал «${lookup.name}». $labels. Скажи номер или повтори команду.", localOnly = true)
      }
-     "${index + 1}: ${app.label} ($source)"
-    }.joinToString(", ")
-    respond(text, "Какое приложение открыть? $options.")
+    }
     return
    }
   }
@@ -804,7 +806,7 @@ class DialogueService : Service() {
      executePlan(PhoneActions(this), plan, trustedAddress)
     } else {
      pendingPlan = plan
-     update("Выполняю команду DeepSeek…")
+     update(if (fromModel) "Выполняю команду DeepSeek…" else "Готовлю запуск на телефоне…")
      if (pendingPlan != null) speak("Открой помощник через уведомление, чтобы продолжить.")
     }
    }

@@ -251,10 +251,12 @@ internal object PlannedShopIdentity {
  private val aliases = mapOf(
   "ozon" to "ru.ozon.app.android", "озон" to "ru.ozon.app.android",
   "озоне" to "ru.ozon.app.android", "озона" to "ru.ozon.app.android",
+  "озону" to "ru.ozon.app.android", "о зон" to "ru.ozon.app.android",
   "wildberries" to "com.wildberries.ru", "вайлдберриз" to "com.wildberries.ru",
   "вайлдберрис" to "com.wildberries.ru", "вальдберрис" to "com.wildberries.ru",
   "вальдберриз" to "com.wildberries.ru", "вб" to "com.wildberries.ru", "wb" to "com.wildberries.ru"
  )
+ fun packageForName(raw: String): String? = aliases[ScreenCommand.key(raw)]
  private val nextAction = Regex(
   """(?:\s*[,;]\s*|\s+(?:и|затем|потом)\s+)(?:(?:и|затем|потом)\s+)?(?:найди|поищи|нажми|введи|выбери|заполни|покажи|перейди|открой)(?=\s|$)""",
   RegexOption.IGNORE_CASE

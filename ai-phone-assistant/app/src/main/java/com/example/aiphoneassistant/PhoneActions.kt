@@ -39,7 +39,12 @@ class PhoneActions(private val context: Context) {
  private val commonNames = mapOf(
   "телега" to "org.telegram.messenger", "телегу" to "org.telegram.messenger",
   "телеграм" to "org.telegram.messenger", "telegram" to "org.telegram.messenger",
-  "ютуб" to "com.google.android.youtube", "youtube" to "com.google.android.youtube",
+  "ютьюб" to "com.google.android.youtube", "ютуб" to "com.google.android.youtube",
+  "ютубчик" to "com.google.android.youtube", "телеграмм" to "org.telegram.messenger",
+  "два гис" to "ru.dublgis.dgismobile", "дубль гис" to "ru.dublgis.dgismobile",
+  "yandex maps" to "ru.yandex.yandexmaps", "google maps" to "com.google.android.apps.maps",
+  "яндекс карты" to "ru.yandex.yandexmaps", "гугл карты" to "com.google.android.apps.maps",
+  "яндекс го" to "ru.yandex.taxi", "яндекс гоу" to "ru.yandex.taxi", "youtube" to "com.google.android.youtube",
   "2 гис" to "ru.dublgis.dgismobile", "2гис" to "ru.dublgis.dgismobile",
   "2gis" to "ru.dublgis.dgismobile", "яндекс такси" to "ru.yandex.taxi"
  )
@@ -50,10 +55,13 @@ class PhoneActions(private val context: Context) {
    InstalledApp(it.loadLabel(packageManager).toString().trim(),
     ComponentName(it.activityInfo.packageName, it.activityInfo.name))
   }
-  val trip = if (visible.none { it.component.packageName == TripAppIdentity.PACKAGE })
-   runCatching { packageManager.getLaunchIntentForPackage(TripAppIdentity.PACKAGE)?.component }
-    .getOrNull()?.takeIf { it.packageName == TripAppIdentity.PACKAGE }?.let { InstalledApp("Trip.com", it) } else null
-  return (visible + listOfNotNull(trip)).distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
+  val extras = mapOf(TripAppIdentity.PACKAGE to "Trip.com", "ru.ozon.app.android" to "Ozon",
+   "com.wildberries.ru" to "Wildberries").mapNotNull { (pkg, label) ->
+   if (visible.any { it.component.packageName == pkg }) return@mapNotNull null
+   runCatching { packageManager.getLaunchIntentForPackage(pkg)?.component }.getOrNull()
+    ?.takeIf { it.packageName == pkg }?.let { InstalledApp(label, it) }
+  }
+  return (visible + extras).distinctBy { it.component }.sortedBy { it.label.lowercase(Locale.ROOT) }
  }
 
  internal fun voiceCatalog(origin: VoiceScreenWindow?, command: String, alternatives: List<String> = emptyList()): VoiceCatalog {
@@ -182,7 +190,7 @@ class PhoneActions(private val context: Context) {
  }
 
  internal fun rememberedLaunch(text: String): VoicePlan? {
-  if (TripAppIdentity.explicitPackage(text) != null) return null
+  if (TripAppIdentity.explicitPackage(text) != null || PlannedShopIdentity.explicitPackage(text) != null) return null
   val alias = ScreenCommand.launchTarget(text) ?: return null
   when (val result = specialAppResult(alias)) {
    is SpecialAppLaunch.Open -> return result.plan
@@ -222,21 +230,10 @@ class PhoneActions(private val context: Context) {
    return LocalWorkflow(emptyList(), emptyMap(), "Сохранённый сценарий не прошёл проверку. Ничего не выполнял.")
   } else return null
   val apps = mutableMapOf<Int, InstalledApp>()
+  val available = installedApps()
   for ((index, step) in parsed.withIndex()) {
    if (step.action != "open") continue
-   val pkg = PlannedShopIdentity.explicitPackage("Открой ${step.value}")
-   val candidates = if (pkg != null) listOfNotNull(canonicalApp(installedApps(),pkg)) else {
-    val remembered = memory.get(MemoryKind.APPS, step.value)
-    val available = installedApps()
-    val exact = available.filter {
-     it.component.flattenToString() == remembered || ScreenCommand.key(it.label) == ScreenCommand.key(step.value) ||
-      it.component.packageName.equals(step.value, true)
-    }
-    if (exact.isNotEmpty()) exact else {
-     val common = commonNames[ScreenCommand.key(step.value)] ?: ScreenCommand.namedMap(step.value)
-     listOfNotNull(common?.let { canonicalApp(available,it) })
-    }
-   }
+   val candidates = exactApps(step.value, available)
    val app = candidates.singleOrNull()
    if (app == null || DropdownCommand.blockedPackage(app.component.packageName))
     return LocalWorkflow(parsed, emptyMap(), "Не найдено одно безопасное приложение «${step.value}». Ничего не открывал.")
@@ -583,15 +580,6 @@ class PhoneActions(private val context: Context) {
   }
  }
 
- internal fun spokenAppCandidates(name: String): List<InstalledApp> {
-  val strict = specialAppResult(name) as? SpecialAppLaunch.Open ?: return emptyList()
-  return listOfNotNull(strict.plan.app)
- }
-
- internal fun exactVoiceAppChoices(name: String): List<InstalledApp> =
-  installedApps().filter { ScreenCommand.key(it.label) == ScreenCommand.key(name) }
-   .distinctBy { it.component.packageName }.sortedBy { it.component.packageName }
-
  internal fun stillInstalled(app: InstalledApp): Boolean = installedApps().any { it.component == app.component }
 
  internal fun explicitYandexGo(): InstalledApp? = canonicalApp(installedApps(), "ru.yandex.taxi")
@@ -603,11 +591,13 @@ class PhoneActions(private val context: Context) {
   startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.component))
  }
 
- internal fun appMatches(name: String): List<InstalledApp> {
-  val apps = installedApps()
-  if (TripAppIdentity.name(name)) return listOfNotNull(canonicalApp(apps, TripAppIdentity.PACKAGE))
+ internal fun appMatches(name: String): List<InstalledApp> = exactApps(name, installedApps())
+
+ private fun exactApps(name: String, apps: List<InstalledApp>): List<InstalledApp> {
+  fun byPackage(pkg: String) = listOfNotNull(canonicalApp(apps, pkg))
+  if (TripAppIdentity.name(name)) return byPackage(TripAppIdentity.PACKAGE)
   when (val decision = specialAppDecision(name, apps)) {
-   is HappAppIdentity.Decision.Open -> return listOfNotNull(canonicalApp(apps, decision.packageName))
+   is HappAppIdentity.Decision.Open -> return byPackage(decision.packageName)
    HappAppIdentity.Decision.Unhandled -> Unit
    else -> return emptyList()
   }
@@ -617,22 +607,72 @@ class PhoneActions(private val context: Context) {
    "телеграме", "телеграмме", "телеге" -> "телеграм"
    "ютубе", "ютьюбе" -> "ютуб"
    "яндекс картах" -> "яндекс карты"
+   "гугл картах" -> "гугл карты"
    else -> original
   }
   if (key.isEmpty()) return emptyList()
-  val remembered = memory.get(MemoryKind.APPS, original) ?: memory.get(MemoryKind.APPS, key)
-  if (remembered != null) {
-   val matches = apps.filter { it.component.flattenToString() == remembered }
-   if (matches.isNotEmpty()) return matches
+  PlannedShopIdentity.packageForName(key)?.let { return byPackage(it) }
+  val saved = memory.get(MemoryKind.APPS, original) ?: memory.get(MemoryKind.APPS, key)
+  if (saved != null) {
+   apps.singleOrNull { it.component.flattenToString() == saved }?.let { return listOf(it) }
+   // An app update can rename its launcher. Recover only inside the saved package.
+   return apps.filter { it.component.packageName == saved.substringBefore('/') }.singleOrNull()?.let { listOf(it) }.orEmpty()
   }
-  val exact = apps.filter {
-   spokenKey(it.label) == key || it.component.packageName.equals(name.trim(), true)
-  }
+  val exact = apps.filter { spokenKey(it.label) == key || it.component.packageName.equals(name.trim(), true) }
   if (exact.isNotEmpty()) return exact
-  val common = commonNames[key]
-  val matches = apps.filter { it.component.packageName == common }
-  if (matches.isNotEmpty()) return matches
-  return apps.filter { " ${spokenKey(it.label)} ".contains(" $key ") }
+  return commonNames[key]?.let { byPackage(it) }.orEmpty()
+ }
+
+ internal data class LaunchLookup(val name: String, val matches: List<InstalledApp>, val automatic: Boolean) {
+  val message get() = if (PlannedShopIdentity.packageForName(name) != null)
+   "Android не показал ярлык магазина «$name» в текущем профиле. Проверь «Память помощника» → «Проверить название»."
+   else "Не удалось сопоставить «$name» с ярлыком. Открой «Память помощника» → «Приложения» и добавь название."
+ }
+
+ // Only a whole, single launch request is eligible. A second transcript never authorises a tap.
+ private fun simpleName(text: String): String? {
+  val name = ScreenCommand.launchTarget(text) ?: return null
+  if (name.length !in 1..100 || '?' in text || name.any { it in ",;:" } ||
+   CommandExpectations.required(text) != null || ScreenCommand.mapQuery(text) != null ||
+   ScreenCommand.taxiAddress(text) != null || SystemSettingsCommand.parse(text) != null) return null
+  val key = spokenKey(name)
+  if (key.isEmpty() || key.split(' ').any { it in reservedWords }) return null
+  return name
+ }
+ private val reservedWords = setOf("сайт","и","не","потом","затем","нажми","введи","впиши","отправь",
+  "найди","поищи","покажи","выбери","перейди","открой","запусти","прокрути","позвони","оплати","закажи",
+  "купи","удали","включи","выключи","здесь","тут","маршрут","вкладку","раздел","кнопку")
+
+ internal fun lookupLaunch(text: String, alternatives: List<String> = emptyList(),
+  catalog: List<InstalledApp>? = null): LaunchLookup? {
+  val name = simpleName(text) ?: return null
+  val apps = (catalog ?: installedApps()).filter { it.component.packageName != context.packageName &&
+   !it.component.packageName.contains("permissioncontroller") && it.label.isNotBlank() }
+  val primary = exactApps(name, apps)
+  if (primary.isEmpty() && PlannedShopIdentity.packageForName(name) != null)
+   return LaunchLookup(name, emptyList(), false)
+  val others = alternatives.take(2).mapNotNull(::simpleName).filter {
+   HappAppIdentity.kind(it) == HappAppIdentity.NameKind.OTHER && !TripAppIdentity.name(it)
+  }.flatMap { exactApps(it, apps) }
+  val definite = (primary + others).distinctBy { it.component }
+  if (definite.isNotEmpty()) return LaunchLookup(name, definite, primary.size == 1 && definite.size == 1)
+  if (PlannedShopIdentity.packageForName(name) != null || TripAppIdentity.name(name) ||
+   HappAppIdentity.kind(name) != HappAppIdentity.NameKind.OTHER || memory.get(MemoryKind.APPS, name) != null)
+   return LaunchLookup(name, emptyList(), false)
+  val suggested = when (spokenKey(name)) {
+   "азон", "а зон", "озонн", "зон", "озонъ", "оз он" -> "ru.ozon.app.android"
+   "валберис", "валбериз", "вайлдберис", "вайлдбериз" -> "com.wildberries.ru"
+   else -> null
+  }
+  val possible = apps.filter {
+   val pkg = it.component.packageName
+   pkg !in VpnCommands.happPackages && pkg != HappAppIdentity.GAMING_HUB &&
+    (pkg == suggested || VoiceAppShortlist.resembles(name, it.label))
+  }.sortedByDescending { it.component.packageName == suggested }
+  if (possible.isEmpty() && commonNames[spokenKey(name)] == null &&
+   !spokenKey(text).contains(" приложение ") && !spokenKey(text).contains(" программу ") &&
+   (' ' in spokenKey(name) || spokenKey(name) in setOf("карты", "карту", "навигатор", "браузер", "поиск", "меню", "vpn", "впн"))) return null
+  return LaunchLookup(name, possible, false)
  }
 
  internal fun openApp(name: String): Boolean {

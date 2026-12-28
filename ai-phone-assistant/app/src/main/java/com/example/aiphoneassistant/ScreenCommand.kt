@@ -14,7 +14,7 @@ internal data class ScreenCommand(val app: String, val label: String) {
   private val buttonFirst = Regex("""^$tap\s+(.+?)\s+в\s+(.+)$""", RegexOption.IGNORE_CASE)
   private val buttonOnly = Regex("""^$tap(?:\s+(.+))?$""", RegexOption.IGNORE_CASE)
   private val taxi = Regex("""^(?:вызови|вызвать|закажи|заказать|позови|покажи|открой)\s+(?:мне\s+)?такси(?:\s+(.+))?[.!?]*$""", RegexOption.IGNORE_CASE)
-  private val launcher = Regex("""^(?:открой|открыть|запусти|зайди\s+в)\s+(?:(?:приложение|программу)\s+)?(.+?)[.!?]*$""", RegexOption.IGNORE_CASE)
+  private val launcher = Regex("""^(?:открой|откройте|открыть|запусти|запустите|зайди\s+в|перейди\s+в)\s+(?:мне\s+)?(?:(?:приложение|программу)\s+)?(.+?)(?:,?\s+пожалуйста)?[.!?]*$""", RegexOption.IGNORE_CASE)
   private val prefix = Regex("""^(?:на\s+)?(?:(?:вкладку|вкладка|раздел|кнопку|кнопка|пункт меню|пункт|таб)\s+)?""", RegexOption.IGNORE_CASE)
   private val risky = Regex("""отправ|удал|оплат|купит|покупк|перевод|подтверд|оформ|заброниров|разреш|установ|заказ|подпис|сброс|позвон|вызов|снять|перечисл|соглас|выход|войти|пин.код|код банка|парол|^ок$|^ok$|^да$|^yes$|^принять$|^accept$|\bsend\b|\bbuy\b|\bdelete\b|\bpay\b|\bconfirm\b|\ballow\b|\binstall\b""", RegexOption.IGNORE_CASE)
   private val multi = Regex("""\s(?:и|затем|потом)\s+(?:нажми|открой|покажи|перейди|введи|выбери)(?:\s|$)""", RegexOption.IGNORE_CASE)

@@ -31,6 +31,17 @@ internal object VoiceAppShortlist {
   }
  }
 
+ // Similarity is only a reason to offer a choice, never permission to launch.
+ fun resembles(name: String, label: String): Boolean {
+  val query = ScreenCommand.key(name)
+  val target = ScreenCommand.key(label)
+  if (query.length !in 3..48 || target.isBlank()) return false
+  val a = phonetic(query).replace(" ", "")
+  val b = phonetic(target).replace(" ", "")
+  return a.length >= 3 && (a == b || near(a, b) || containsPhrase(target, query) ||
+   (a.length >= 4 && containsPhrase(phonetic(target), phonetic(query))))
+ }
+
  internal data class Utterance(val text: String, val appNames: Set<String> = emptySet())
  private data class Heard(val text: String, val sounds: String, val names: Set<String>, val spokenNames: List<String>, val penalty: Int)
 

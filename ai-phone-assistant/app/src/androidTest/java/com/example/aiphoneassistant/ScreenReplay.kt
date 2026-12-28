@@ -130,6 +130,50 @@ internal object ScreenReplay {
   verifyFill("fill_truncated", "Волого", verified = false)
   verifyFill("fill_rollback", "", verified = false)
   val actions = PhoneActions(test.targetContext)
+  // Exercise the same resolver used by voice, typed launch and the read-only app check.
+  fun candidate(pkg: String, title: String) = PhoneActions.InstalledApp(title, android.content.ComponentName(pkg, "Launcher"))
+  val market = candidate("ru.ozon.app.android", "OZON: товары и билеты")
+  val wbApp = candidate("com.wildberries.ru", "Wildberries")
+  val calendar = candidate("test.agenda", "Календарь")
+  val fake = candidate("test.impostor", "Озон")
+  val storeApps = (1..245).map { candidate("test.app$it", "App $it") } +
+   listOf(market, wbApp, fake, calendar, candidate("test.bank", "Ozon Банк"),
+    candidate("org.telegram.messenger", "Telegram"), candidate("com.google.android.youtube", "YouTube"))
+  fun lookup(raw: String, vararg other: String) = checkNotNull(actions.lookupLaunch(raw, other.toList(), storeApps)) { raw }
+  for (phrase in listOf("Открой Озон", "Запусти приложение OZON", "Зайди в Озон", "Дипсик, открой мне Озон, пожалуйста", "Открой о зон")) {
+   val result = lookup(phrase)
+   check(result.automatic && result.matches.single() == market) { "Incorrect market identity: $phrase" }
+  }
+  check(lookup("Открой ВБ").matches.single() == wbApp)
+  check(lookup("Открой Календарь").automatic)
+  check(lookup("Открой телегу").matches.single().label == "Telegram")
+  check(lookup("Открой ютьюб").matches.single().label == "YouTube")
+  report("app_lookup_exact")
+  val weak = lookup("Открой звон", "Открой Озон")
+  check(!weak.automatic && weak.matches.single() == market)
+  val similar = lookup("Открой азон")
+  check(!similar.automatic && market in similar.matches)
+  val conflict = lookup("Открой Озон", "Открой ВБ")
+  check(!conflict.automatic && conflict.matches.toSet() == setOf(market, wbApp))
+  val duplicate = checkNotNull(actions.lookupLaunch("Открой Календарь", catalog = storeApps + candidate("test.other", "Календарь")))
+  check(duplicate.matches.size == 2 && !duplicate.automatic)
+  report("app_lookup_choice")
+  check(actions.lookupLaunch("Открой Озон", catalog = storeApps - market)?.matches?.isEmpty() == true)
+  for (phrase in listOf("Не открывай Озон", "Открой Озон и нажми Поиск", "Введи Озон", "Открой настройки",
+   "Открой Озон и найди чай", "Открой сайт ozon.ru", "Открой Озон и оплати")) {
+   check(actions.lookupLaunch(phrase, catalog = storeApps) == null) { "Intercepted: $phrase" }
+  }
+  report("app_lookup_guard")
+  val real = checkNotNull(actions.lookupLaunch("Открой Replay QA"))
+  check(real.automatic && real.matches.single().component.packageName == fixture)
+  val aliasMemory = AssistantMemory(test.targetContext)
+  val testAlias = "тест ярлыка replay qa"
+  val priorAlias = aliasMemory.get(MemoryKind.APPS, testAlias)
+  try {
+   aliasMemory.save(MemoryKind.APPS, testAlias, "$fixture/OldLauncher")
+   check(actions.lookupLaunch("Открой $testAlias")?.matches == real.matches)
+  } finally { aliasMemory.save(MemoryKind.APPS, testAlias, priorAlias) }
+  report("app_lookup_installed")
   val settings = "com.android.settings"
   fun dispatch(response: String, command: String, changeScreen: Boolean): String {
    launch("unique")

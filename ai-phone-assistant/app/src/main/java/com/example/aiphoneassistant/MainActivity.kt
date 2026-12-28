@@ -392,18 +392,7 @@ class MainActivity : Activity() {
   }
   if (runDeviceCommand(text, allowLocalVpn = false)) return
   if (runLocalWorkflow(text)) return
-  when (val special = actions.specialAppLaunch(text)) {
-   PhoneActions.SpecialAppLaunch.Unhandled -> Unit
-   is PhoneActions.SpecialAppLaunch.Open -> {
-    try { actions.executeVoice(special.plan) { message -> result.text = message } }
-    catch (error: Exception) { result.text = "Не удалось открыть приложение. ${error.message.orEmpty()}" }
-    return
-   }
-   is PhoneActions.SpecialAppLaunch.Message -> {
-    result.text = special.text
-    return
-   }
-  }
+  if (runLocalLaunch(text)) return
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
    val named = ScreenCommand.namedMap(text)
@@ -595,12 +584,46 @@ class MainActivity : Activity() {
   return true
  }
 
+ private fun runLocalLaunch(text: String): Boolean {
+  if (ScreenCommand.launchTarget(text) == null || CommandExpectations.required(text) != null) return false
+  fun open(app: PhoneActions.InstalledApp) {
+   try {
+    actions.executeVoice(VoicePlan("open_app", app, "", "", "")) { result.text = it }
+   } catch (e: Exception) { result.text = "Не удалось открыть «${app.label}». ${e.message.orEmpty()}" }
+  }
+  when (val special = actions.specialAppLaunch(text)) {
+   PhoneActions.SpecialAppLaunch.Unhandled -> Unit
+   is PhoneActions.SpecialAppLaunch.Open -> { open(requireNotNull(special.plan.app)); return true }
+   is PhoneActions.SpecialAppLaunch.Message -> { result.text = special.text; return true }
+  }
+  val lookup = actions.lookupLaunch(text) ?: return false
+  when {
+   lookup.automatic -> open(lookup.matches.single())
+   lookup.matches.isEmpty() -> result.text = lookup.message
+   else -> {
+    result.text = "Выбери приложение для «${lookup.name}»."
+    AlertDialog.Builder(this).setTitle("Что открыть?")
+     .setItems(lookup.matches.map { "${it.label} · ${it.component.packageName}" }.toTypedArray()) { _, i ->
+      val app = lookup.matches[i]
+      AlertDialog.Builder(this).setTitle("Запомнить «${lookup.name}»?")
+       .setPositiveButton("Запомнить и открыть") { _, _ ->
+        if (actions.stillInstalled(app)) memory.save(MemoryKind.APPS, lookup.name, app.component.flattenToString())
+        open(app)
+       }.setNegativeButton("Только открыть") { _, _ -> open(app) }
+       .setNeutralButton("Отмена", null).show()
+     }.setNegativeButton("Отмена", null).show()
+   }
+  }
+  return true
+ }
+
  private fun runCommand(raw: String) {
   if (deviceBusy || aiBusy) return
   try {
    if (runDeviceCommand(raw)) return
    if (runLocalWorkflow(raw)) return
    if (runScreenNavigation(raw)) return
+   if (runLocalLaunch(raw)) return
    if (!actions.openNamedTarget(raw)) actions.execute(raw)
    result.text = "Команда: $raw"
   } catch (error: Exception) { result.text = "Не удалось выполнить. ${error.message.orEmpty()}" }

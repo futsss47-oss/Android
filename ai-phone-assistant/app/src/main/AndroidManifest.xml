@@ -10,6 +10,8 @@
  <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <queries>
+  <package android:name="ru.ozon.app.android"/>
+  <package android:name="com.wildberries.ru"/>
   <package android:name="ctrip.english"/>
   <package android:name="com.happproxy"/>
   <package android:name="su.happ.proxyutility"/>
