@@ -1,7 +1,7 @@
 name: Build AI Phone Assistant APK
 on:
   push:
-    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04, feature/ai-phone-assistant-dialog, feature/ai-phone-assistant-navigation, feature/ai-phone-assistant-skyphone, feature/ai-phone-assistant-vision-recovery, feature/ai-phone-assistant-navigation-goals, feature/ai-phone-assistant-multimodal]
+    branches: [feature/ai-phone-assistant, feature/ai-phone-assistant-deepseek-03, feature/ai-phone-assistant-04, feature/ai-phone-assistant-dialog, feature/ai-phone-assistant-navigation, feature/ai-phone-assistant-skyphone, feature/ai-phone-assistant-vision-recovery, feature/ai-phone-assistant-navigation-goals, feature/ai-phone-assistant-multimodal, feature/ai-phone-assistant-route-memory]
   workflow_dispatch:
 jobs:
   build:
@@ -18,19 +18,19 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Download Russian speech model
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         run: |
           archive="$RUNNER_TEMP/vosk-model-small-ru-0.22.zip"
           curl --fail --location --retry 3 --max-time 120 https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -o "$archive"
           echo "ORG_GRADLE_PROJECT_speechModelArchive=$archive" >> "$GITHUB_ENV"
       - name: Check DeepSeek Worker command protocol
-        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         run: |
           node ai-phone-assistant/tests/voice-worker.mjs
           node ai-phone-assistant/tests/screen-read-worker.mjs
           node ai-phone-assistant/tests/plan-completeness-worker.mjs
       - name: Check local workflow and wake parsers
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal'
         shell: bash
         run: |
           cd ai-phone-assistant
@@ -40,30 +40,34 @@ jobs:
           unzip -q "$RUNNER_TEMP/kotlin-compiler.zip" -d "$RUNNER_TEMP/local-kotlin"
           "$RUNNER_TEMP/local-kotlin/kotlinc/bin/kotlinc" "$src/ScreenCommand.kt" "$src/WorkflowParser.kt" "$src/DialogueStandby.kt" "$src/ShopGoal.kt" "$src/ShopCard.kt" "$src/GestureCommand.kt" tests/WorkflowParserSmoke.kt -include-runtime -d "$RUNNER_TEMP/workflow-smoke.jar"
           java -jar "$RUNNER_TEMP/workflow-smoke.jar"
-          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-vision-recovery || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-vision-recovery || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-route-memory || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
             "$RUNNER_TEMP/local-kotlin/kotlinc/bin/kotlinc" "$src/ScreenCommand.kt" "$src/NavigationRecovery.kt" tests/NavigationRecoverySmoke.kt -include-runtime -d "$RUNNER_TEMP/navigation-recovery.jar"
             java -jar "$RUNNER_TEMP/navigation-recovery.jar"
           fi
-          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-route-memory || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
             "$RUNNER_TEMP/local-kotlin/kotlinc/bin/kotlinc" "$src/ScreenCommand.kt" "$src/NavigationRecovery.kt" "$src/NavigationGoal.kt" "$src/DialogueStandby.kt" tests/NavigationGoalSmoke.kt -include-runtime -d "$RUNNER_TEMP/navigation-goals.jar"
             java -jar "$RUNNER_TEMP/navigation-goals.jar"
             "$RUNNER_TEMP/local-kotlin/kotlinc/bin/kotlinc" "$src/ScreenCommand.kt" "$src/AppNameIndex.kt" "$src/VoiceScreenGuard.kt" "$src/VoiceFollowUp.kt" tests/AppNameIndexSmoke.kt -include-runtime -d "$RUNNER_TEMP/app-index.jar"
             java -jar "$RUNNER_TEMP/app-index.jar"
           fi
+          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-route-memory ]]; then
+            "$RUNNER_TEMP/local-kotlin/kotlinc/bin/kotlinc" "$src/LearnedRouteLedger.kt" tests/LearnedRouteLedgerSmoke.kt -include-runtime -d "$RUNNER_TEMP/learned-routes.jar"
+            java -jar "$RUNNER_TEMP/learned-routes.jar"
+          fi
       - name: Check multimodal screen client
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal'
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory'
         run: bash ai-phone-assistant/tests/screen-vision-client-smoke.sh
       - name: Build Android APK
         working-directory: ai-phone-assistant
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Verify Russian speech model is packaged
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         working-directory: ai-phone-assistant
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           unzip -p "$apk" 'assets/vosk-model-small-ru-0.22/uuid' | grep -Fx 'vosk-model-small-ru-0.22'
           unzip -p "$apk" 'assets/vosk-model-small-ru-0.22/am/final.mdl' > /dev/null
-          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-skyphone || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-vision-recovery || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-skyphone || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-vision-recovery || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-navigation-goals || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-route-memory || "$GITHUB_REF" == refs/heads/feature/ai-phone-assistant-multimodal ]]; then
             unzip -p "$apk" 'assets/screen-ocr/rus.traineddata' > /dev/null
           fi
       - uses: actions/upload-artifact@v4
@@ -72,18 +76,18 @@ jobs:
           path: ai-phone-assistant/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Build GigaAM instrumented test
-        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         working-directory: ai-phone-assistant
         run: gradle :app:assembleDebugAndroidTest --no-daemon
       - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         with:
           name: AIPhoneAssistant-gigaam-instrument
           path: ai-phone-assistant/app/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
       - name: Build signed release APK
         id: release
-        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04' || github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+        if: github.ref == 'refs/heads/feature/ai-phone-assistant-04' || github.ref == 'refs/heads/feature/ai-phone-assistant-dialog' || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
         working-directory: ai-phone-assistant
         shell: bash
         env:
@@ -112,7 +116,7 @@ jobs:
           path: ai-phone-assistant/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
   smoke-launch:
-    if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+    if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -129,7 +133,7 @@ jobs:
         with:
           name: AIPhoneAssistant-release-apk
           path: previous
-          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '52213627914') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52213473323') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
+          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' && '52219360396') || (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '52213627914') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52213473323') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
@@ -153,7 +157,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Test launch after signed upgrade
         env:
-          EXPECTED_VERSION: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '0.15.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '0.14.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '0.11.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' && '0.10.0') || '0.9.17' }}
+          EXPECTED_VERSION: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' && '0.16.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal' && '0.15.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '0.14.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '0.11.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' && '0.10.0') || '0.9.17' }}
         uses: reactivecircus/android-emulator-runner@0a638108440efd5c7f980e6ba145dbcdd8f32009 # v2.37.0
         with:
           api-level: 35
@@ -171,7 +175,7 @@ jobs:
             echo 'Starting native offline speech check' &&
             timeout 300s bash ai-phone-assistant/tests/gigaam-native-smoke.sh
   screen-replay:
-    if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
+    if: (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation' || github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' || github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' || github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' || github.ref == 'refs/heads/feature/ai-phone-assistant-route-memory' || github.ref == 'refs/heads/feature/ai-phone-assistant-multimodal')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 13

@@ -18,7 +18,9 @@ internal class AdaptiveNavigation(
  private val progress: (String) -> Unit,
  private val done: (String) -> Unit,
  private val allowPlanner: Boolean,
- private val planForReplay: ((String, DialogueRequest) -> VoicePlan)? = null
+ private val planForReplay: ((String, DialogueRequest) -> VoicePlan)? = null,
+ private val onGoalReached: ((List<String>) -> Unit)? = null,
+ private val learnedRoute: LearnedRoute? = null
 ) {
  private data class VisionProof(val icons: VisibleScreen.Snapshot, val text: VisibleScreen.Snapshot,
   val hits: List<ScreenOcr.NavigationHit>)
@@ -39,6 +41,13 @@ internal class AdaptiveNavigation(
  private var requests = 0
  private val deadline = SystemClock.elapsedRealtime() + 75_000
  private fun current() = live && PhoneAccessibilityService.instance === service && SystemClock.elapsedRealtime() < deadline
+ private fun checkRoute(): Boolean {
+  val route = learnedRoute ?: return true
+  if (route.packageName == pkg && !allowPlanner && goal == route.steps.joinToString(" → ") &&
+   LearnedRouteIntegration.canReplay(service,route)) return true
+  finish("Маршрут удалён, изменён или версия приложения больше не совпадает. Повтор остановлен.")
+  return false
+ }
  fun cancel() { finish("Задача остановлена. Автоповтора нет.") }
  private fun finish(message: String) {
   if (!live) return
@@ -50,6 +59,7 @@ internal class AdaptiveNavigation(
   done((reports + remaining + message).joinToString("\n"))
  }
  fun start() {
+  if (!checkRoute()) return
   if (!ScreenCommand.isNavigationLabel(goal) || goal.length !in 3..240) {
    finish("Цель требует ручного действия или уточнения."); return
   }
@@ -80,6 +90,7 @@ internal class AdaptiveNavigation(
 
  private fun observe(expected: LocalScreenTree? = null) {
   if (!current()) { finish("Служба отключилась или истёк лимит."); return }
+  if (!checkRoute()) return
   if (reports.size >= NavigationRecovery.MAX_TRANSITIONS || requests >= NavigationRecovery.MAX_REQUESTS) {
    finish("Лимит переходов или запросов. Проверь текущий экран."); return
   }
@@ -183,7 +194,7 @@ internal class AdaptiveNavigation(
     return
    }
   }
-  if (destination != null && before.forward == 1 && pages < 4 && !service.guideOnly() && !startedInGuideMode) {
+  if (learnedRoute == null && destination != null && before.forward == 1 && pages < 4 && !service.guideOnly() && !startedInGuideMode) {
    scrollToNext(before); return
   }
   if (!allowPlanner) {
@@ -233,7 +244,7 @@ internal class AdaptiveNavigation(
  }
 
  private fun dispatch(before: LocalScreenTree, proof: VisionProof?, target: Target) {
-  if (!current()) return
+  if (!current() || !checkRoute()) return
   val control = target.named
   val hit = target.visual
   if (control != null) {
@@ -255,7 +266,7 @@ internal class AdaptiveNavigation(
      val boundsProof = if (hit.wide) proof.text else proof.icons
      val dispatch = runCatching {
       VisibleScreen.dispatchClick(service,boundsProof,hit.bounds) {
-       current() && LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(before,it) } == true
+       current() && checkRoute() && LocalScreenState.capture(service)?.let { LocalScreenState.sameActionable(before,it) } == true
       }
      }.getOrDefault(NavigationDispatch.UNCERTAIN)
      handleDispatch(before,target.label,dispatch)
@@ -297,7 +308,15 @@ internal class AdaptiveNavigation(
    val reached = task?.verified(if (key(label) == "поиск") "Поиск" else label) == true
    seenPages.clear()
    if (reached) {
-    finish("Переход завершён. Больше ничего не нажимаю.")
+    if (!checkRoute()) return@observe
+    // Deliver typed evidence only after every requested transition was observed.
+    // No OK path for partial, guide-only, ambiguous or timed-out actions.
+    // The durable format is click-only. Never offer an incomplete route if reaching
+    // this goal also required a scroll (pages is monotonic for the entire task).
+    if (learnedRoute == null && pages == 0) task?.history?.toList()?.let { onGoalReached?.invoke(it) }
+    val note = if (onGoalReached != null && pages > 0)
+     " Этот маршрут не предложен для сохранения: потребовалась прокрутка, её повтор пока не поддерживается." else ""
+    finish("Переход завершён. Больше ничего не нажимаю." + note)
    } else observe(after)
   }
  }

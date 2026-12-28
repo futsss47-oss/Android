@@ -17,16 +17,19 @@ class PhoneAccessibilityService : AccessibilityService() {
  internal fun navigationBusy() = adaptive != null || recorder != null
  override fun onServiceConnected() { super.onServiceConnected(); instance = this }
  private var adaptive:AdaptiveNavigation?=null
- internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean,allowPlanner:Boolean):Boolean{
+ internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean,allowPlanner:Boolean,learnedRoute:LearnedRoute?=null):Boolean{
   if(instance !== this || navigationBusy() || DialogueService.instance!=null || app.component.packageName == packageName)return false
   if(!assistantOverlay.recordStatus("Навигация · ${app.label}",{adaptive?.cancel()},{adaptive?.cancel()},task=true))return false
+  val offer = if(learnedRoute == null) LearnedRouteIntegration.beginLesson(this,app.component.packageName)
+   else { LearnedRouteIntegration.invalidate(); null }
   val task=AdaptiveNavigation(this,app,goal,allowLocalVision,
    {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()},task=true)},
    {summary->
     adaptive=null;assistantOverlay.hideRecording()
-    MainActivity.adaptiveSummary=summary
+    MainActivity.adaptiveSummary=summary + if (LearnedRouteIntegration.review(this) != null)
+     "\nВ течение пяти минут можно сохранить маршрут: «Изученные маршруты»." else ""
     android.widget.Toast.makeText(this,summary.take(180),android.widget.Toast.LENGTH_LONG).show()
-   },allowPlanner = allowPlanner)
+   },allowPlanner = allowPlanner,onGoalReached = offer,learnedRoute = learnedRoute)
   adaptive=task;task.start();return true
  }
  private var recorder:WorkflowRecorder?=null

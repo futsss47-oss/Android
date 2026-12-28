@@ -597,6 +597,9 @@ internal object ScreenReplay {
   VisionReviewReplay.run(test,::launch)
   report("vision_review_no_send")
   outcomes += "vision_review_no_send"
+  LearnedRouteReplay.verify(test,ui,fixtureApp,::launch,::marker)
+  outcomes += "learned_route_consent_and_replay"
+  report("learned_route_consent_and_replay")
   return outcomes.joinToString(", ")
  }
 }

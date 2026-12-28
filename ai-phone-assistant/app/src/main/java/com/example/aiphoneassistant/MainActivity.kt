@@ -108,6 +108,7 @@ class MainActivity : Activity() {
   }
   heading("Навигация и сценарии", 18f, 16)
   addButton("Автономная навигация") { launchAdaptive() }
+  addButton("Изученные маршруты") { LearnedRouteDialogs(this, ::selectLearnedRoute).show() }
   addButton("Обучить сценарию") { recordWorkflow() }
   root.addView(TextView(this).apply {
    text = "В диалоге скажи «Подсвети фильтры» или «Нажми поиск». Для запуска сохранённого сценария введи «Выполни сценарий …» и нажми «Выполнить без ИИ»."
@@ -134,6 +135,35 @@ class MainActivity : Activity() {
   openWidgetCommand(intent)
   reviewRecording()
   if(intent.getBooleanExtra("show_car",false)){intent.removeExtra("show_car");result.text="Автомобильный режим. Нажми «Начать диалог»."}
+ }
+
+ private fun selectLearnedRoute(route: LearnedRoute) {
+  val service = PhoneAccessibilityService.instance
+  if (service == null || service.navigationBusy() || aiBusy || listening || deviceBusy || DialogueService.instance != null) {
+   result.text = "Для повтора включи управление экраном и закончи другие команды."; return
+  }
+  if (!LearnedRouteIntegration.canReplay(this,route)) {
+   result.text = "Приложение или маршрут изменились. Пройди маршрут заново."; return
+  }
+  val apps = actions.installedApps().filter { it.component.packageName == route.packageName }
+  fun confirm(app:PhoneActions.InstalledApp) {
+   val vision = CheckBox(this).apply {
+    text = "Искать надписи и значки локально на телефоне (Android 14+)"
+    isChecked = false; isEnabled = Build.VERSION.SDK_INT >= 34
+   }
+   AlertDialog.Builder(this).setTitle("Повторить в приложении "+app.label+"?")
+    .setMessage(route.steps.joinToString(" → ")+"\n\nБез DeepSeek, ввода данных и скрытых повторов. Пропавшая или неоднозначная кнопка остановит повтор.")
+    .setView(vision).setNegativeButton("Отмена",null).setPositiveButton("Повторить"){_,_->
+     if (deviceBusy || aiBusy || listening || !LearnedRouteIntegration.canReplay(this,route) || !actions.stillInstalled(app) ||
+      !service.startAdaptive(app,route.steps.joinToString(" → "),vision.isChecked,false,route))
+      result.text = "Маршрут не запущен. Проверь приложение, версию и доступ."
+    }.show()
+  }
+  when (apps.size) {
+   0 -> result.text = "В текущем профиле нет доступного ярлыка приложения."
+   1 -> confirm(apps.single())
+   else -> AppPicker.show(this,"Выбери ярлык для повтора",apps,pick=::confirm)
+  }
  }
 
  private fun launchAdaptive() {

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<!-- Durable route acceptance needs a versioned external fixture, just like a released app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="1" android:versionName="fixture.1">
  <application android:debuggable="true">
   <activity android:name="com.example.aiphoneassistant.ReplayFixtureActivity" android:exported="true" android:label="Replay QA">
    <intent-filter>

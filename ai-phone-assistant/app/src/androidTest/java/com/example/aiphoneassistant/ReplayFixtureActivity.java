@@ -228,6 +228,7 @@ public final class ReplayFixtureActivity extends Activity {
             case "search_late":
                 searchFixture();
                 break;
+            case "learned_scroll":
             case "find_below":
                 android.widget.ScrollView scroll = new android.widget.ScrollView(this);
                 LinearLayout column = new LinearLayout(this);
@@ -235,7 +236,10 @@ public final class ReplayFixtureActivity extends Activity {
                 for (int n=0; n<17; n++) {
                     Button row = new Button(this);
                     row.setText(n == 15 ? "Мои документы за месяц" : "Папка " + n);
-                    row.setOnClickListener(v -> report("bad_click"));
+                    if (mode.equals("learned_scroll") && n == 15) {
+                        row.setText("Фильтры");
+                        row.setOnClickListener(v -> { row.setText("Каталог"); report("clicks=1"); });
+                    } else row.setOnClickListener(v -> report("bad_click"));
                     column.addView(row, new LinearLayout.LayoutParams(-1, 58));
                 }
                 scroll.addView(column);

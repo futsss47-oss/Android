@@ -22,7 +22,7 @@ if ! timeout 240s adb shell am instrument -w -e replay screen "$app.test/$app.Gi
   exit 1
 fi
 
-for case in vision_review_no_send app_dynamic_catalog app_learn_and_forget app_lookup_exact app_lookup_choice app_lookup_guard app_lookup_installed goal_direct goal_route goal_missing goal_ambiguous voice_local voice_no_transition voice_stale voice_duplicate voice_checkout voice_guide missing_recipe_local adaptive_cancel_pending adaptive_replan adaptive_uncertain adaptive_icon adaptive_ocr adaptive_icon_duplicates adaptive_icon_secure read_buttons_pick_second same_geometry_changed_context_no_click checkout_readonly_no_numbered_click search_old search_advert search_late text_only_plan_blank_no_dispatch full_text_plan_no_partial_dispatch local_search_old local_search_advert local_search_late; do
+for case in vision_review_no_send learned_route_consent_and_replay app_dynamic_catalog app_learn_and_forget app_lookup_exact app_lookup_choice app_lookup_guard app_lookup_installed goal_direct goal_route goal_missing goal_ambiguous voice_local voice_no_transition voice_stale voice_duplicate voice_checkout voice_guide missing_recipe_local adaptive_cancel_pending adaptive_replan adaptive_uncertain adaptive_icon adaptive_ocr adaptive_icon_duplicates adaptive_icon_secure read_buttons_pick_second same_geometry_changed_context_no_click checkout_readonly_no_numbered_click search_old search_advert search_late text_only_plan_blank_no_dispatch full_text_plan_no_partial_dispatch local_search_old local_search_advert local_search_late; do
   if ! grep -Fq "UI_CASE_OK: $case" /tmp/aipa-screen-replay.log; then
     echo "Missing required UI scenario: $case" >&2
     exit 1
