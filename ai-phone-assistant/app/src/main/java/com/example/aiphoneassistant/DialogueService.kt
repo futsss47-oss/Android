@@ -374,7 +374,8 @@ class DialogueService : Service() {
   val bridge = DialogueAsrBridge(::current,wakeForUtterance != null,
    { waitingForSpeech == wakeForUtterance || partialBarge },
    ::hearPartialControl,{ raw -> if (!partialBarge) handlePartial(raw) },
-   { best -> hearFinalControl(best,true,PhoneAccessibilityService.instance?.screenStamp()) },::handleRecognition)
+   { best -> hearFinalControl(best,true,PhoneAccessibilityService.instance?.screenStamp()) },::handleRecognition,
+   interrupted = { partialBarge })
   return object : RecognitionListener {
    override fun onResult(hypothesis: String?) =
     bridge.final(hypothesis, if (wakeForUtterance != null) recognizedTexts(hypothesis).firstOrNull() else null)
@@ -454,9 +455,9 @@ class DialogueService : Service() {
   val first = vosk.firstOrNull()
   // Ignore normal background speech while busy. Only an explicit local interrupt can supersede work.
   if (busy) {
-   if (waitingForSpeech == null && first != null) {
-    if (DialogueControls.isStop(first)) finish("Диалог завершён")
-    else hearFinalControl(first,false,PhoneAccessibilityService.instance?.screenStamp())
+   if (waitingForSpeech == null && (first != null || partialBarge)) {
+    if (DialogueControls.isStop(first.orEmpty())) finish("Диалог завершён")
+    else hearFinalControl(first.orEmpty(),false,PhoneAccessibilityService.instance?.screenStamp())
    }
    return
   }

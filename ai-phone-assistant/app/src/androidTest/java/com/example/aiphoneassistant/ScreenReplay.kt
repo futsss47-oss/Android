@@ -46,17 +46,24 @@ internal object ScreenReplay {
     "Missing initial fixture state: $mode, marker=${marker()}, top=$top, launch=${output.trim()}"
    }
   }
-  // Starting instrumentation may force-stop the target and its already enabled service.
-  // Bring the target back to foreground, then change the test-only setting to trigger a fresh bind.
-  onShell("am start -W -n $target/com.example.aiphoneassistant.MainActivity")
-  check(waitFor {
-   val root = ui.rootInActiveWindow ?: return@waitFor false
+  // Wait for this app's own window before the first action. A fresh emulator can
+  // still show its launcher after am start has already returned successfully.
+  fun diagnosticVisible():Boolean {
+   val root = ui.rootInActiveWindow ?: return false
    try {
+    if (root.packageName?.toString() != target) return false
     val items = root.findAccessibilityNodeInfosByText("Проверить план DeepSeek без действий")
-    try { items.any { it.text?.toString() == "Проверить план DeepSeek без действий" } }
+    try { return items.any { it.text?.toString() == "Проверить план DeepSeek без действий" && it.isClickable } }
     finally { items.forEach { it.recycle() } }
    } finally { root.recycle() }
-  }) { "Text-only diagnostic button is not available in MainActivity" }
+  }
+  val mainScreen="am start -W -f 0x30000000 -n $target/com.example.aiphoneassistant.MainActivity"
+  onShell(mainScreen)
+  if (!waitFor(100,::diagnosticVisible)) {
+   // No action has been sent yet. Re-foreground once, without restarting instrumentation.
+   onShell(mainScreen)
+   check(waitFor(150,::diagnosticVisible)) { "Text-only diagnostic button is not available in MainActivity" }
+  }
   check(waitFor {
    val root = ui.rootInActiveWindow ?: return@waitFor false
    try {
@@ -76,12 +83,11 @@ internal object ScreenReplay {
    } finally { root.recycle() }
   }) { "Empty dry-run unexpectedly left MainActivity or failed to report the input check" }
   report("text_only_plan_blank_no_dispatch")
-  onShell("settings put secure accessibility_enabled 0")
-  onShell("settings delete secure enabled_accessibility_services")
-  SystemClock.sleep(900)
+  // The host script restores both settings on exit. Only enable the test service now,
+  // after the instrumented app has resumed, so no old binding can survive startup.
   onShell("settings put secure enabled_accessibility_services $target/.PhoneAccessibilityService")
   onShell("settings put secure accessibility_enabled 1")
-  check(waitFor(250) { PhoneAccessibilityService.instance != null }) {
+  check(waitFor(375) { PhoneAccessibilityService.instance != null }) {
    val detail = onShell("dumpsys accessibility").lineSequence()
     .filter { it.contains("Bound services", true) || it.contains("Enabled services", true) || it.contains("Binding services", true) }
     .take(6).joinToString(" ")
@@ -616,15 +622,19 @@ internal object ScreenReplay {
     "Voice search $name failed: $message, marker=" + marker()
    }
    check(if (mode == "find_below") scrolls in 1..4 else scrolls == 0)
-   test.runOnMainSync {
-    if (phrase == "Выделил") {
+   if (phrase == "Выделил") {
+    check(waitFor(15) {
      // Posting a dialogue status with the panel disabled must not remove the highlight.
-     val overlay = service.javaClass.getDeclaredMethod("getAssistantOverlay").apply { isAccessible = true }.invoke(service)
-     val markerView = AssistantOverlay::class.java.getDeclaredField("mark").apply { isAccessible = true }.get(overlay)
-     check((markerView as? android.view.View)?.isAttachedToWindow == true) { "Highlight hidden by status" }
-    }
-    service.updateAssistantOverlay("",false)
+     var attached = false
+     test.runOnMainSync {
+      val overlay = service.javaClass.getDeclaredMethod("getAssistantOverlay").apply { isAccessible = true }.invoke(service)
+      val markerView = AssistantOverlay::class.java.getDeclaredField("mark").apply { isAccessible = true }.get(overlay)
+      attached = (markerView as? android.view.View)?.isAttachedToWindow == true
+     }
+     attached
+    }) { "Highlight hidden by status" }
    }
+   test.runOnMainSync { service.updateAssistantOverlay("",false) }
    report(name)
    outcomes += name
   }

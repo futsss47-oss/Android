@@ -2,9 +2,16 @@
 set -euo pipefail
 
 app=com.example.aiphoneassistant
-service="$app/.PhoneAccessibilityService"
 timeout 70s adb install -t debug/app-debug.apk
 timeout 40s adb install -t instrument/app-debug-androidTest.apk
+# On a new emulator boot_completed can precede the launcher and Keyguard.
+# Never bind the assistant before am instrument (it force-stops the target process).
+timeout 75s bash -eu -o pipefail -c '
+  until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done
+  adb shell wm dismiss-keyguard
+  adb shell input keyevent KEYCODE_HOME
+  until adb shell dumpsys activity activities | grep -Ei "(topResumedActivity|mResumedActivity).*(launcher|quickstep)"; do sleep 2; done
+'
 old_services="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
 old_enabled="$(adb shell settings get secure accessibility_enabled | tr -d '\r')"
 restore() {
@@ -14,11 +21,10 @@ restore() {
   else adb shell settings put secure accessibility_enabled "$old_enabled"; fi
 }
 trap restore EXIT
-adb shell settings put secure enabled_accessibility_services "$service"
-adb shell settings put secure accessibility_enabled 1
-if ! timeout 240s adb shell am instrument -w -e replay screen "$app.test/$app.GigaAmInstrument" | tee /tmp/aipa-screen-replay.log ||
+if ! timeout 300s adb shell am instrument -w -e replay screen "$app.test/$app.GigaAmInstrument" | tee /tmp/aipa-screen-replay.log ||
    ! grep -Fq 'UI_REPLAY_OK:' /tmp/aipa-screen-replay.log; then
-  adb logcat -d -b crash -b main -b system -s AndroidRuntime:E ActivityTaskManager:I ReplayFixture:I | tail -180 >&2 || true
+  adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' >&2 || true
+  adb logcat -d -b crash -b main -b system -s AndroidRuntime:E ActivityTaskManager:I AccessibilityManagerService:I ReplayFixture:I | tail -180 >&2 || true
   exit 1
 fi
 

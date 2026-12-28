@@ -123,7 +123,7 @@ internal object DialogueRuntimeReplay {
    ui {
     listener().onResult(json("нет"))
     check(field("overlapConfirmation").get(service)==null && machine.current()==null) { "Decline failed" }
-    val (_,withdrawn)=seed(false)
+    seed(false)
     val changed=listener()
     changed.onPartialResult(part("стой"))
     changed.onResult(json("давай до 1000"))
@@ -131,7 +131,15 @@ internal object DialogueRuntimeReplay {
      !field("partialBarge").getBoolean(service) && !field("busy").getBoolean(service)) {
      "A withdrawn partial wake word authorized an edit"
     }
-    check(field("activeRequest").get(service)!==withdrawn)
+    seed(true)
+    val withdrawn=listener("test-playback")
+    withdrawn.onPartialResult(part("стой"))
+    withdrawn.onResult(json("давай до 1800"))
+    check(machine.current()==null && field("overlapConfirmation").get(service)==null &&
+     !field("partialBarge").getBoolean(service)) { "Withdrawn overlap did not cancel promptly" }
+   }
+   SystemClock.sleep(650)
+   ui {
     seed(true)
     listener("test-playback").onResult(json("Дипсик, найди зимние перчатки"))
     val replacement=field("overlapConfirmation").get(service) as? DialogueTurnMachine.Turn
@@ -143,6 +151,17 @@ internal object DialogueRuntimeReplay {
    ui {
     listener().onResult(json("Да, измени?"))
     check(field("overlapConfirmation").get(service)==null && machine.current()==null)
+    seed(true)
+    listener("test-playback").onResult(json("Дипсик, найди кнопку Мои документы"))
+    check(field("overlapConfirmation").get(service)!=null && field("activeRequest").get(service)==null)
+   }
+   SystemClock.sleep(650)
+   ui {
+    listener().onResult(json("Дипсик, да, измени"))
+    check(field("overlapConfirmation").get(service)==null &&
+     DialogueService.lastRecognized=="найди кнопку Мои документы" &&
+     DialogueService.lastPlanningStatus.contains("Ищу кнопку на телефоне") &&
+     field("activeRequest").get(service)==null) { "Confirmed replacement did not reach local search" }
     seed(true)
     listener("test-playback").onResult(json(correction))
     val offered=checkNotNull(field("overlapConfirmation").get(service))

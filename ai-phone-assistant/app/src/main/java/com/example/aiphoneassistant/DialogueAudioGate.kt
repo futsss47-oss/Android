@@ -30,7 +30,8 @@ internal class DialogueAsrBridge(
  private val current: ()->Boolean, private val playback: Boolean,
  private val playbackOwnsCapture: ()->Boolean,
  private val partialControl: (String)->Unit, private val partialSpeech: (String?)->Unit,
- private val finalControl: (String)->Unit, private val finalSpeech: (String?)->Unit
+ private val finalControl: (String)->Unit, private val finalSpeech: (String?)->Unit,
+ private val interrupted: () -> Boolean = { false }
 ) {
  fun partial(raw: String?, localText: String) {
   if (!current() || (playback && !playbackOwnsCapture())) return
@@ -40,6 +41,9 @@ internal class DialogueAsrBridge(
  fun final(raw: String?, best: String?) {
   if (!current()) return
   if (!playback) finalSpeech(raw)
-  else if (playbackOwnsCapture() && best != null && DialogueAudioGate.directed(best) != null) finalControl(best)
+  // Once a partial has stopped playback, pass a withdrawn cue to the cancellation
+  // path immediately. Never interpret the undirected suffix as a new command.
+  else if (playbackOwnsCapture() && (interrupted() || (best != null && DialogueAudioGate.directed(best) != null)))
+   finalControl(best.orEmpty())
  }
 }
