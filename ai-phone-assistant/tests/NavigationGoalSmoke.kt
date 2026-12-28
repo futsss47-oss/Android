@@ -33,5 +33,13 @@ fun main() {
  check(ElementSearch.query("Найди кнопку Почта; открой Каталог") == null)
  check(ElementSearch.query("Найди кнопку") == null && ElementSearch.requested("Найди кнопку"))
  check(ElementSearch.query("Найди фильтры для воды") == null)
+ check(TravelSpeech.taxi("открой яндекс гоу и закажи такси до вологодское одиннадцать")==TravelSpeech.Taxi(true,"вологодское 11"))
+ check(TravelSpeech.taxi("закажи такси")==TravelSpeech.Taxi(false,""))
+ check(TravelSpeech.taxi("закажи такси до Ленина 11/2")?.destination=="ленина 11/2")
+ check(TravelSpeech.address("Вологодскую одиннадцать")=="Вологодскую 11")
+ check(TravelSpeech.address("Мира сто двадцать три")=="Мира 123")
+ check(TravelSpeech.address("Восемь Марта")=="Восемь Марта")
+ check(TravelSpeech.mapPackage("открой карты")=="")
+ check(TravelSpeech.mapPackage("открой яндекс карты")=="ru.yandex.yandexmaps")
  println("NAVIGATION_GOALS_OK: exact targets, local voice, aliases, compound captions and refusals")
 }

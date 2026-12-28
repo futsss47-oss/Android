@@ -15,8 +15,8 @@ android {
   applicationId = "com.example.aiphoneassistant"
   minSdk = 26
   targetSdk = 35
-  versionCode = 40
-  versionName = "0.17.1"
+  versionCode = 41
+  versionName = "0.17.2"
   testInstrumentationRunner = "com.example.aiphoneassistant.GigaAmInstrument"
  }
  if (releaseKeystore != null) {

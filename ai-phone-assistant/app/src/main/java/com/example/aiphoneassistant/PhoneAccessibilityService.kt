@@ -988,7 +988,7 @@ class PhoneAccessibilityService : AccessibilityService() {
      if (matches.size >= 2 || !node.isVisibleToUser) return
      if (++visited > 500 || depth > 30) { incomplete = true; return }
      if (node.packageName?.toString() != targetPackage) return
-     val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription).any {
+     val named = !node.isPassword && !node.isEditable && listOf(node.text, node.contentDescription, node.hintText).any {
       it != null && LocalScreenState.navigationKey(targetPackage, it.toString()) == label
      }
      if (named) {

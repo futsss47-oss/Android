@@ -187,6 +187,7 @@ internal object DialogueRuntimeReplay {
     check(DialogueService.lastPlanningStatus.contains("Ищу кнопку на телефоне") && field("activeRequest").get(service)==null)
     listener().onResult(json("Найди кнопку Оплатить"))
     check(DialogueService.lastStatus.contains("Назови одну кнопку") && field("activeRequest").get(service)==null)
+    check("Голос" in CommandLog.report() && "Honda Jade" !in CommandLog.report() && "Мои документы" !in CommandLog.report())
     listener().onResult(json("стоп"))
    }
    waitFor("VOICE stop",5_000) { var stopped=false; ui {stopped=DialogueService.instance==null}; stopped }

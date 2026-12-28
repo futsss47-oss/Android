@@ -106,6 +106,7 @@ class MainActivity : Activity() {
     result.text = "Одна запись:\nVosk: $comparedVosk\nGigaAM: ${DialogueService.lastGiga}"
    } else recognizeSpeech(compareSpeechRequest)
   }
+  addButton("Журнал команд") { CommandLog.show(this) }
   heading("Навигация и сценарии", 18f, 16)
   addButton("Автономная навигация") { launchAdaptive() }
   addButton("Изученные маршруты") { LearnedRouteDialogs(this, ::selectLearnedRoute).show() }
@@ -411,11 +412,19 @@ class MainActivity : Activity() {
   }
  }
 
+ private fun runTravel(text:String):Boolean {
+  val plan=actions.travelPlan(text) ?: return false
+  if(plan.action=="reply") result.text=plan.reply
+  else runCatching { actions.executeVoice(plan) { CommandLog.outcome(it); result.text=it } }
+   .onFailure { result.text="Не удалось выполнить команду поездки" }
+  return true
+ }
  private fun askDeepSeek() {
   if (aiBusy || deviceBusy) return
   val text = command.text.toString().trim()
   if (text.isBlank()) { result.text = "Сначала введите команду"; return }
   if (text.length > 500) { result.text = "Не отправлено: команда длиннее 500 символов."; return }
+  if(runTravel(text))return
   actions.tripHotelPlan(text)?.let { local ->
    val message = runCatching {
     when (local.action) {
@@ -658,6 +667,7 @@ class MainActivity : Activity() {
  private fun runCommand(raw: String) {
   if (deviceBusy || aiBusy) return
   try {
+   if(runTravel(raw))return
    if (runDeviceCommand(raw)) return
    if (runLocalWorkflow(raw)) return
    if (runScreenNavigation(raw)) return

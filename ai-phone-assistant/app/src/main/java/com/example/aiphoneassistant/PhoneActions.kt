@@ -67,7 +67,7 @@ class PhoneActions(private val context: Context) {
   val visiblePackages = visible.mapTo(mutableSetOf()) { it.component.packageName }
   // Recover a saved launcher if its class changed, even when it isn't in the general query.
   val saved = memory.entries(MemoryKind.APPS).values.map { it.substringBefore('/') }
-  val fallback = (saved + listOf(TripAppIdentity.PACKAGE, "ru.ozon.app.android", "com.wildberries.ru")).distinct()
+  val fallback = (saved + listOf(TripAppIdentity.PACKAGE, "ru.yandex.taxi", "ru.yandex.yandexmaps", "ru.ozon.app.android", "com.wildberries.ru")).distinct()
   val extras = fallback.filterNot { it in visiblePackages }.mapNotNull { pkg ->
    runCatching {
     val component = packageManager.getLaunchIntentForPackage(pkg)?.component ?: return@runCatching null
@@ -238,7 +238,9 @@ class PhoneActions(private val context: Context) {
  private fun rememberedPlace(name: String): String {
   val key = spokenKey(name)
   val alias = if (key == "домой") "дом" else if (key == "на работу") "работа" else name
-  return memory.get(MemoryKind.PLACES, alias) ?: name
+  return memory.get(MemoryKind.PLACES, alias) ?: TravelSpeech.address(name).also {
+   CommandLog.add("Адрес · число преобразовано="+(it!=name))
+  }
  }
 
  internal fun mapApps(): List<InstalledApp> = installedApps()
@@ -308,8 +310,12 @@ class PhoneActions(private val context: Context) {
    if (!current()) { if (isCurrent()) stop("Служба управления отключилась. Сценарий остановлен."); return }
    if (index >= workflow.steps.size) { stop("Сценарий завершён. Покупки и сообщения не подтверждал."); return }
    val item = workflow.steps[index]
+   CommandLog.add("Шаг "+(index+1)+" · "+item.action)
    progress("Шаг ${index+1}/${workflow.steps.size}: ${item.value.ifBlank { item.action }}")
-   fun fail(message: String) = stop("Шаг ${index+1} остановлен: $message")
+   fun fail(message: String) {
+    CommandLog.outcome(message,true)
+    stop("Шаг ${index+1} остановлен: $message")
+   }
    try {
     when (item.action) {
      "open" -> {
@@ -340,7 +346,21 @@ class PhoneActions(private val context: Context) {
       service.clickAfterLaunch(pkg,item.value,onStep = { success,message ->
        if (!current()) return@clickAfterLaunch
        val initial = proof
-       if (!success || initial == null) { fail(message); return@clickAfterLaunch }
+       if (!success || initial == null) {
+        val tree=LocalScreenState.capture(service)
+        CommandLog.add("Экран · кнопок="+tree?.controls?.size+" полей="+tree?.edits?.size+" элементов="+tree?.items?.size+" окно поверх="+tree?.adOrModal+" приватный="+tree?.privateText)
+        if(!success && initial==null && message.startsWith("На экране не нашёл") &&
+           pkg=="ru.ozon.app.android" && next?.action=="find_search" && index+2==workflow.steps.size &&
+           workflow.goal?.maxPrice==null && workflow.goal?.minRating==null &&
+           tree!=null && tree.stamp.window==before && !tree.privateText && !tree.adOrModal && !tree.actionSensitive &&
+           !service.guideOnly() && service.foregroundWindow()==before && current()){
+         val link=Uri.parse("https://www.ozon.ru/search/").buildUpon().appendQueryParameter("text",next.value).build()
+         val sent=runCatching { PhoneActions(service).startActivity(Intent(Intent.ACTION_VIEW,link).setPackage(pkg)) }.isSuccess
+         CommandLog.add("OZON · кнопка не найдена, ссылка поиска передана="+sent)
+         if(sent){stop("Передал запрос в OZON. Проверь результаты.");return@clickAfterLaunch}
+        }
+        fail(message); return@clickAfterLaunch
+       }
        waitFor(3_000, {
         val fresh = LocalScreenState.capture(service)
         fresh != null && fresh.stamp.window.packageName == pkg &&
@@ -760,6 +780,28 @@ class PhoneActions(private val context: Context) {
    app.component.packageName
   }
   service.clickAfterLaunch(targetPackage, command.label, callback)
+ }
+
+ internal fun travelPlan(text:String):VoicePlan? {
+  val cab=TravelSpeech.taxi(text)
+  val map=TravelSpeech.mapPackage(text)
+  if(cab==null && map==null)return null
+  val app=if(cab!=null) {
+   if(cab.explicit) explicitYandexGo() else runCatching { taxiApp() }.getOrNull()
+  } else {
+   val maps=mapApps()
+   maps.firstOrNull { it.component.packageName==(map?.ifBlank { "ru.yandex.yandexmaps" }) }
+    ?: maps.singleOrNull()?.takeIf { map=="" }
+  }
+  CommandLog.add((if(cab!=null)"Такси" else "Карты")+" · приложение выбрано="+(app!=null))
+  if(app==null)return VoicePlan("reply",null,"","",when {
+   cab?.explicit==true -> "Android не показал Яндекс Go среди доступных приложений."
+   cab!=null -> "Сохрани приложение под именем такси в памяти помощника."
+   map=="" -> "Уточни название приложения карт."
+   else -> "Android не показал Яндекс Карты среди доступных приложений."
+  })
+  return if(cab!=null && cab.destination.isNotBlank()) VoicePlan("taxi",app,"",cab.destination,"")
+   else VoicePlan("open_app",app,"","","")
  }
 
  private fun taxiApp(apps: List<InstalledApp> = installedApps()): InstalledApp {

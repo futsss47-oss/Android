@@ -58,7 +58,7 @@ internal class DialogueStandby(private var idleTimeoutMs: Long = 5_000) {
   fun withoutSpokenWakeWord(text: String): String = nameInSpeech.replace(text, "модель")
 
   private val wakePrefix = Regex("""^\s*(?:дип[\s-]*(?:сик|сек)|deep[\s-]*seek)(?=\s|[,!:])[,!:\s]+(.+)$""", RegexOption.IGNORE_CASE)
-  private val actionPrefix = Regex("""^(?:открой|откройте|запусти|зайди|нажми|выбери|найди|поищи|покажи|подсвети|прочитай|построй|введи|включи|выключи|прокрути|запомни|выполни|стоп|останови|перейди|вызови)(?:\s|$)""", RegexOption.IGNORE_CASE)
+  private val actionPrefix = Regex("""^(?:открой|откройте|запусти|зайди|нажми|выбери|найди|поищи|покажи|подсвети|прочитай|построй|введи|включи|выключи|прокрути|запомни|выполни|стоп|останови|перейди|вызови|закажи(?= (?:мне )?такси))(?:\s|$)""", RegexOption.IGNORE_CASE)
   private val visionRequests = setOf("проанализируй экран через нейросеть", "анализ снимка через нейросеть",
    "проанализируй снимок экрана")
   fun requestsVision(text: String) = ScreenCommand.key(text) in visionRequests

@@ -538,6 +538,7 @@ class DialogueService : Service() {
   lastVosk = first.orEmpty().take(500)
   lastGiga = gigaText.orEmpty().take(500)
   lastRecognized = text
+  CommandLog.begin(gigaText!=null,recognized.size)
   lastPlanningStatus = "Обработка на телефоне. DeepSeek ещё не вызван."
   if (triedGiga) recognitionModelStatus = if (gigaText == null) "Vosk: GigaAM не ответила" else "GigaAM v4"
   if (DialogueControls.isStop(text)) {
@@ -778,6 +779,11 @@ class DialogueService : Service() {
    else classifyScreenRead(text, commandScreen, readMode)
    return
   }
+  actions.travelPlan(text)?.let { plan ->
+   if(plan.action=="reply") speak(plan.reply,localOnly=true)
+   else propose(text,plan,trustedAddress=plan.action=="taxi")
+   return
+  }
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
    val named = ScreenCommand.namedMap(text)
@@ -1013,6 +1019,8 @@ class DialogueService : Service() {
  }
 
  private fun propose(text: String, plan: VoicePlan, trustedAddress: Boolean = false, fromModel: Boolean = false) {
+  val kind=plan.action.takeIf { it in setOf("taxi","open_app","route","sequence","reply","clarify") } ?: "other"
+  CommandLog.add((if(fromModel)"DeepSeek" else "Локально")+" · "+kind)
   lastPlanningStatus = if (fromModel) "Worker DeepSeek: ответ получен.\n${PlanDiagnostics.describe(plan)}"
    else "Локальная обработка: DeepSeek не вызывался."
   if (changedTurn && !DialogueAmendedPlan.allowed(plan)) {
@@ -1069,6 +1077,7 @@ class DialogueService : Service() {
    if (!active || generation != actionGeneration) return
    actionGeneration++
    main.removeCallbacks(deadline)
+   CommandLog.outcome(message)
    if (plan.action in setOf("route", "taxi") && (trustedAddress || VoiceFollowUp.addressInCommand(text, plan.value))) {
     val window = PhoneAccessibilityService.instance?.foregroundWindow()
     val expectedPackage = plan.app?.component?.packageName ?: "ru.yandex.taxi"

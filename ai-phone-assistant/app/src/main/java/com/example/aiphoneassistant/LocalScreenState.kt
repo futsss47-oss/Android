@@ -43,7 +43,7 @@ internal object LocalScreenState {
   VisualIconMatcher.fromCommand(ScreenCommand.key(raw)) == VisualIconMatcher.Icon.SEARCH
  fun navigationKey(packageName: String, raw: String): String {
   val label = ScreenCommand.key(raw)
-  return if (packageName == "ru.ozon.app.android" && label in ozonSearchLabels) "поиск" else label
+  return if (label in searchLabels || (packageName == "ru.ozon.app.android" && label in ozonSearchLabels)) "поиск" else label
  }
 
  fun id(node: AccessibilityNodeInfo) = LocalNodeId(node.windowId, node.hashCode(),
