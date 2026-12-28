@@ -110,6 +110,113 @@ class DialogueService : Service() {
   }
  }
  private var actionGeneration = 0
+ // Only a short-lived text goal is amendable; no audio, OCR or screen data in this state.
+ private val turns = DialogueTurnMachine()
+ private var turn: DialogueTurnMachine.Turn? = null
+ private var changedTurn = false
+ private var sentDeviceAction = false
+ private var partialBarge = false
+ private var overlapConfirmation: DialogueTurnMachine.Turn? = null
+ private val partialTimeout = Runnable {
+  if (active && partialBarge) {
+   partialBarge = false
+   turns.clear(); turn = null
+   update("Действие остановлено. Не расслышал поправку; назови задачу заново.")
+   resumeListening()
+  }
+ }
+
+ private fun abandonWork() {
+  actionGeneration++
+  refinementInFlight = false
+  cancelRequest()
+  PhoneAccessibilityService.instance?.cancelClick()
+  vpn.cancel()
+  pending = null; pendingPlan = null; pendingText = ""
+  appChoice = null; mapChoice = null; recentAddress = null
+  deferredDraft.clear(); screenButtons.clear(); tripCity.clear()
+  history.clear()
+  overlapConfirmation = null
+  waitingForSpeech = null // revoke completion listener before stop()
+  tts?.stop()
+ }
+
+ private fun hearPartialControl(raw: String) {
+  if (!active || partialBarge || (!busy && !refinementInFlight) || DialogueAudioGate.directed(raw) == null) return
+  partialBarge = true
+  turns.freeze()
+  abandonWork()
+  busy = true
+  main.removeCallbacks(partialTimeout)
+  main.postDelayed(partialTimeout,12_000)
+  update("Приостановил. Слушаю поправку.")
+ }
+
+ /** Return true when this final utterance was a local control. No partial can start a plan. */
+ private fun hearFinalControl(raw: String, duringPlayback: Boolean, stamp: LocalScreenStamp?): Boolean {
+  val directed = DialogueAudioGate.directed(raw)
+  if (duringPlayback && directed == null) return false
+  if ((busy || refinementInFlight) && directed == null && !partialBarge) return false
+  val input = turns.classify(directed ?: raw)
+  if (input == DialogueTurnMachine.Input.Other && !partialBarge && directed?.isEmpty() != true) return false
+  val isolatedWake = directed?.isEmpty() == true
+  val wasLatched = partialBarge
+  partialBarge = false; main.removeCallbacks(partialTimeout)
+  if (!isolatedWake && (input == DialogueTurnMachine.Input.Stop || DialogueControls.isStop(raw))) {
+   turns.clear(); finish("Диалог завершён"); return true
+  }
+  if (isolatedWake || input == DialogueTurnMachine.Input.Other) {
+   // A changing partial is not an executable instruction. Preserve an amendable goal only
+   // on a deliberate isolated wake; never replay anything from an abandoned operation.
+   if (!wasLatched) turns.freeze()
+   abandonWork()
+   if (!isolatedWake) { turns.clear(); turn = null }
+   update("Приостановил. Скажи уточнение или новую задачу.")
+   if (duringPlayback) resumeAfterQuietGap() else resumeListening()
+   return true
+  }
+  val unsafe = sentDeviceAction
+  val answer = turns.interrupt(input)
+  abandonWork()
+  if (unsafe || answer !is DialogueTurnMachine.Decision.Ready) {
+   turns.clear(); turn = null
+   update(if (unsafe) "Предыдущее действие могло выполниться. Не повторяю. Проверь экран и назови новую задачу."
+    else (answer as? DialogueTurnMachine.Decision.Clarify)?.message ?: "Уточни новую задачу.")
+   if (duringPlayback) resumeAfterQuietGap() else resumeListening()
+   return true
+  }
+  turn = answer.turn
+  if (duringPlayback) {
+   // Speaker echo may mix into the suffix. Show the candidate but never act on it
+   // until the user confirms in a different capture generation after a quiet interval.
+   overlapConfirmation = answer.turn
+   speak("Новая задача: «${answer.turn.goal}». Если верно, после моего ответа скажи «да, измени».",localOnly=true)
+  } else launchCorrection(answer.turn,stamp)
+  return true
+ }
+
+ private fun resumeAfterQuietGap() {
+  val generation = ++recognitionGeneration
+  pauseCapture()
+  main.postDelayed({ if (active && recognitionGeneration == generation) resumeListening() },420)
+ }
+
+ private fun launchCorrection(next: DialogueTurnMachine.Turn, stamp: LocalScreenStamp?) {
+  if (!turns.isCurrent(next)) { update("Время уточнения истекло. Назови задачу заново."); resumeListening(); return }
+  // Old ASR packets may still be queued. Reset before admitting the new full goal.
+  resumeListening()
+  if (active) handleRecognized(listOf(next.goal),null,false,stamp,prepared=next)
+ }
+
+ private fun reserveDeviceDispatch(): Boolean {
+  val ticket = turn
+  if (ticket != null && !turns.markDispatched(ticket)) {
+   speak("Задача устарела или действие уже было передано. Не повторяю.",localOnly=true)
+   return false
+  }
+  sentDeviceAction = true
+  return true
+ }
 
  private fun cancelRequest() {
   val request = activeRequest ?: return
@@ -210,7 +317,7 @@ class DialogueService : Service() {
    }
    restartRecognition()
    armStandby()
-   update("Слушаю")
+   update("Слушаю. Чтобы перебить ответ, скажи «Стой». Например: «Стой, давай до двух тысяч и только бескаркасные».")
   } catch (error: Exception) {
    finish("Микрофон недоступен: ${error.message}")
   }
@@ -229,32 +336,7 @@ class DialogueService : Service() {
   capture?.cancel()
   enhanced?.cancel()
   recognizer?.reset()
-  val listener = object : RecognitionListener {
-   fun current(): Boolean = active && session == sessionGeneration && captureGeneration == recognitionGeneration
-   override fun onResult(hypothesis: String?) {
-    if (!current()) return
-    if (wakeForUtterance == null) {
-     handleRecognition(hypothesis)
-    } else if (waitingForSpeech == wakeForUtterance &&
-     DialogueStandby.isWakeWord(recognizedTexts(hypothesis).firstOrNull().orEmpty())) {
-     // Invalidate the utterance before stop(): queued onStop/onDone/onError must not
-     // reset the microphone after a new command has started.
-     waitingForSpeech = null
-     tts?.stop()
-     resumeListening()
-    }
-   }
-   override fun onError(exception: Exception?) {
-    if (current()) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
-   }
-   override fun onPartialResult(hypothesis: String?) {
-    if (current() && wakeForUtterance == null) handlePartial(hypothesis)
-   }
-   override fun onFinalResult(hypothesis: String?) {}
-   override fun onTimeout() {
-    if (current()) finish("Распознавание остановлено")
-   }
-  }
+  val listener = listenerFor(session,captureGeneration,wakeForUtterance)
   if (enhanced == null) {
    check(capture?.startListening(listener) == true) { "Не удалось запустить захват звука" }
   } else enhanced.start(
@@ -268,6 +350,32 @@ class DialogueService : Service() {
   )
  }
 
+ // The recognizer gets an immutable generation-bound listener. An obsolete listener cannot
+ // accept a command, even if Android posts a late result after TTS stop, timeout or restart.
+ private fun listenerFor(session:Int,captureGeneration:Int,wakeForUtterance:String?):RecognitionListener {
+  fun current(): Boolean = active && session == sessionGeneration && captureGeneration == recognitionGeneration
+  val bridge = DialogueAsrBridge(::current,wakeForUtterance != null,
+   { waitingForSpeech == wakeForUtterance || partialBarge },
+   ::hearPartialControl,{ raw -> if (!partialBarge) handlePartial(raw) },
+   { best -> hearFinalControl(best,true,PhoneAccessibilityService.instance?.screenStamp()) },::handleRecognition)
+  return object : RecognitionListener {
+   override fun onResult(hypothesis: String?) =
+    bridge.final(hypothesis, if (wakeForUtterance != null) recognizedTexts(hypothesis).firstOrNull() else null)
+   override fun onError(exception: Exception?) {
+    if (current()) finish("Распознавание остановлено: ${exception?.message.orEmpty()}")
+   }
+   override fun onPartialResult(hypothesis: String?) {
+    if (!current()) return
+    val part = runCatching { JSONObject(hypothesis ?: "{}").optString("partial") }.getOrDefault("")
+    bridge.partial(hypothesis,part)
+   }
+   override fun onFinalResult(hypothesis: String?) {}
+   override fun onTimeout() {
+    if (current()) finish("Распознавание остановлено")
+   }
+  }
+ }
+
  private fun initializeTts() {
   val generation = ++voiceGeneration
   val chosenEngine = voiceSettings.getString(RussianVoice.ENGINE, null)
@@ -276,7 +384,11 @@ class DialogueService : Service() {
   voiceError = ""
   tts?.stop()
   tts?.shutdown()
-  if (waitingForSpeech != null) resumeListening()
+  if (waitingForSpeech != null) {
+   waitingForSpeech = null
+   discardOverlap()
+   resumeAfterQuietGap()
+  }
   val onInit = TextToSpeech.OnInitListener { status ->
    main.post {
     if (!active || generation != voiceGeneration) return@post
@@ -293,7 +405,13 @@ class DialogueService : Service() {
      override fun onDone(id: String) { main.post { resumeAfterSpeech(id) } }
      @Deprecated("Legacy TTS error callback")
      override fun onError(id: String) { main.post { voiceFailed(id) } }
-     override fun onStop(id: String, interrupted: Boolean) { main.post { resumeAfterSpeech(id) } }
+     override fun onStop(id: String, interrupted: Boolean) {
+      main.post {
+       // A flushed or interrupted readback is not a successful consent challenge.
+       if (active && id == waitingForSpeech && overlapConfirmation != null) voiceFailed(id)
+       else resumeAfterSpeech(id)
+      }
+     }
     })
    }
   }
@@ -317,14 +435,20 @@ class DialogueService : Service() {
   if (!active) return
   val vosk = recognizedTexts(hypothesis)
   val first = vosk.firstOrNull()
-  // Only an exact stop phrase is accepted while a request or action is running.
+  // Ignore normal background speech while busy. Only an explicit local interrupt can supersede work.
   if (busy) {
-   if (waitingForSpeech == null && first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
+   if (waitingForSpeech == null && first != null) {
+    if (DialogueControls.isStop(first)) finish("Диалог завершён")
+    else hearFinalControl(first,false,PhoneAccessibilityService.instance?.screenStamp())
+   }
    return
   }
   if (refinementInFlight) {
-   // Vosk keeps listening for a local stop during native GigaAM inference, never for a second command.
-   if (first != null && DialogueControls.isStop(first)) finish("Диалог завершён")
+   // Native decoding may be superseded, but never execute two recognition alternatives.
+   if (first != null) {
+    if (DialogueControls.isStop(first)) finish("Диалог завершён")
+    else hearFinalControl(first,false,PhoneAccessibilityService.instance?.screenStamp())
+   }
    return
   }
   // Bind context before the optional, asynchronous native speech decode.
@@ -361,7 +485,7 @@ class DialogueService : Service() {
  }
 
  private fun handleRecognized(vosk: List<String>, gigaText: String?, triedGiga: Boolean,
-  commandScreen: LocalScreenStamp?, wakeOptions: List<String> = emptyList()) {
+  commandScreen: LocalScreenStamp?, wakeOptions: List<String> = emptyList(), prepared: DialogueTurnMachine.Turn? = null) {
   if (!active || busy) return
   val commandWindow = commandScreen?.window
   val first = vosk.firstOrNull()
@@ -402,6 +526,37 @@ class DialogueService : Service() {
    finish("Диалог завершён")
    return
   }
+  if (prepared == null) {
+   val confirmation = overlapConfirmation
+   if (confirmation != null) {
+    overlapConfirmation = null
+    if (DialogueAudioGate.confirm(text) && turns.isCurrent(confirmation)) {
+     launchCorrection(confirmation,commandScreen)
+    } else {
+     turns.clear(); turn = null
+     update("Изменение не подтверждено. Назови задачу заново."); resumeListening()
+    }
+    return
+   }
+   if (DialogueAudioGate.confirm(text)) {
+    update("Нет ожидающего изменения. Ничего не выполняю.")
+    resumeListening()
+    return
+   }
+   // While already listening, existing address/house follow-ups and wake+new commands keep their handlers.
+   val freshRequest = turns.current() == null && !sentDeviceAction && Regex(
+    """^давай[ ,]+(?:найди|поищи|покажи|сравни|открой|прочитай|расскажи|объясни|посмотри)\s+""", RegexOption.IGNORE_CASE
+   ).containsMatchIn(text)
+   if (!freshRequest && !VoiceFollowUp.isCorrectionIntent(text) && turns.classify(text) != DialogueTurnMachine.Input.Other &&
+    hearFinalControl(text,false,commandScreen)) return
+   turn = turns.begin(text)
+   changedTurn = false
+  } else {
+   if (!turns.isCurrent(prepared)) return
+   turn = prepared
+   changedTurn = true
+  }
+  sentDeviceAction = false
   pending = null
   pendingPlan = null
   busy = true
@@ -691,6 +846,7 @@ class DialogueService : Service() {
   val token = prefs.getString("token", "").orEmpty()
   val context = history.toList()
   val request = DialogueRequest()
+  val requestTurn = turn
   activeRequest = request
   main.postDelayed(requestDeadline, 30_000)
   thread(name = "dialogue-request") {
@@ -711,6 +867,10 @@ class DialogueService : Service() {
     if (!active || activeRequest !== request) return@post
     activeRequest = null
     main.removeCallbacks(requestDeadline)
+    if (requestTurn != null && !turns.isCurrent(requestTurn)) {
+     speak("Задача уже изменилась или истекла. Старый план не выполняю.",localOnly=true)
+     return@post
+    }
     result.fold({ propose(text, it, fromModel = true) }, {
      speak("План DeepSeek не получен или отклонён. ${PlanDiagnostics.failure(it)}")
     })
@@ -810,6 +970,7 @@ class DialogueService : Service() {
    // Device status and installed VPN choices stay out of DeepSeek's dialogue history.
    speak(message, localOnly)
   }
+  if (!reserveDeviceDispatch()) { main.removeCallbacks(timer); return }
   try { action(current, ::complete) }
   catch (_: Exception) { complete("Android не разрешил выполнить команду.") }
  }
@@ -817,6 +978,10 @@ class DialogueService : Service() {
  private fun propose(text: String, plan: VoicePlan, trustedAddress: Boolean = false, fromModel: Boolean = false) {
   lastPlanningStatus = if (fromModel) "Worker DeepSeek: ответ получен.\n${PlanDiagnostics.describe(plan)}"
    else "Локальная обработка: DeepSeek не вызывался."
+  if (changedTurn && !DialogueAmendedPlan.allowed(plan)) {
+   speak("Для изменённой задачи такой шаг не выполняю. Назови безопасную команду.",localOnly=true)
+   return
+  }
   pendingText = text
   when (plan.action) {
    "vpn_enable", "vpn_disable", "vpn_legacy" -> {
@@ -853,6 +1018,7 @@ class DialogueService : Service() {
   if (!active) return
   val generation = ++actionGeneration
   val text = pendingText
+  if (!reserveDeviceDispatch()) return
   busy = true
   suspendStandby()
   val deadline = Runnable {
@@ -908,7 +1074,7 @@ class DialogueService : Service() {
   update(message)
   val engine = tts
   if (ttsReady && engine != null && (!localOnly || engine.voice?.isNetworkConnectionRequired == false)) {
-   val spoken = DialogueStandby.withoutSpokenWakeWord(RussianVoice.spokenText(message))
+   val spoken = DialogueAudioGate.spoken(RussianVoice.spokenText(message))
    if (spoken.isEmpty()) { resumeListening(); return }
    val id = (++utterance).toString()
    waitingForSpeech = id
@@ -918,30 +1084,42 @@ class DialogueService : Service() {
     finish("Микрофон недоступен: ${error.message}")
     return
    }
-   if (engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+   if (runCatching { engine.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) }.getOrNull() == TextToSpeech.SUCCESS) {
     main.postDelayed({
      if (waitingForSpeech == id) { engine.stop(); voiceFailed(id) }
     }, 40000)
     return
    }
+   voiceFailed(id)
+   return
   }
   update("$message\n" + if (localOnly) "Для озвучки экрана выбери офлайн-голос." else
    voiceError.ifBlank { "Озвучка недоступна. Проверь русский голос в настройках." })
-  resumeListening()
+  if (overlapConfirmation != null) resumeAfterQuietGap() else resumeListening()
+ }
+
+ private fun discardOverlap() {
+  if (overlapConfirmation != null) {
+   overlapConfirmation = null; turn = null; turns.clear()
+  }
  }
 
  private fun voiceFailed(id: String) {
   if (!active || id != waitingForSpeech) return
+  val cancelledEdit = overlapConfirmation != null
+  discardOverlap()
+  waitingForSpeech = null
+  tts?.stop()
   val voice = tts?.voice
   val details = if (voice?.isNetworkConnectionRequired == true) {
    "Сетевой голос «${voice.name}» не ответил. Проверь интернет или выбери офлайн-голос."
   } else "Не удалось озвучить ответ. Проверь русский голос в настройках."
-  update("$lastStatus\n$details")
-  resumeListening()
+  update(if (cancelledEdit) "$details Изменение не выполнено. Назови задачу заново." else "$lastStatus\n$details")
+  resumeAfterQuietGap()
  }
 
  private fun resumeAfterSpeech(id: String) {
-  if (active && id == waitingForSpeech) resumeListening()
+  if (active && id == waitingForSpeech) { waitingForSpeech = null; resumeAfterQuietGap() }
  }
 
  private fun resumeListening() {
@@ -969,16 +1147,12 @@ class DialogueService : Service() {
  }
  internal fun pauseCurrent() {
   if (!active) return
-  actionGeneration++
-  refinementInFlight=false
-  cancelRequest()
-  PhoneAccessibilityService.instance?.cancelClick()
-  vpn.cancel()
-  pending=null;pendingPlan=null;deferredDraft.clear();screenButtons.clear()
-  waitingForSpeech=null
-  tts?.stop()
+  val wasSpeaking = waitingForSpeech != null
+  partialBarge = false; main.removeCallbacks(partialTimeout)
+  turns.clear(); turn = null
+  abandonWork()
   update("Действие остановлено. Скажи новую команду.")
-  resumeListening()
+  if (wasSpeaking) resumeAfterQuietGap() else resumeListening()
  }
  internal fun stopFromOverlay() = finish("Диалог завершён")
  private fun update(message: String) {
@@ -1007,6 +1181,7 @@ class DialogueService : Service() {
    vpn.cancel()
   }
   active = false
+  turns.clear(); turn = null; partialBarge = false; overlapConfirmation = null; sentDeviceAction = false; changedTurn = false
   VisionCapture.clear()
   PhoneAccessibilityService.instance?.updateAssistantOverlay("",false)
   busy = false
