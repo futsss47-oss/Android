@@ -18,6 +18,27 @@ internal object LocalScreenReader {
  private const val STALE = "Экран или список кнопок изменился. Спроси о кнопках ещё раз."
  private const val PRIVATE = "Это может быть защищённый экран. Текст и кнопки не озвучиваю."
 
+ /** Search the original application window only. There is no app launcher, planner or click here. */
+ fun find(service: PhoneAccessibilityService, spokenOn: LocalScreenStamp, query: String,
+  current: () -> Boolean, progress: (String) -> Unit, done: (String) -> Unit) {
+  if (!current()) return
+  val pkg = spokenOn.window.packageName
+  if (pkg == service.packageName || DropdownCommand.blockedPackage(pkg) || service.navigationBusy()) {
+   done("Открой нужное приложение и закончи другие задачи."); return
+  }
+  val tree = LocalScreenState.capture(service)
+  if (tree == null || tree.stamp != spokenOn) { done(STALE); return }
+  if (!NavigationTransition.safe(tree, pkg)) { done("На этом экране управление недоступно."); return }
+  fun active() = current() && PhoneAccessibilityService.instance === service && !service.navigationBusy()
+  val finder = LocalElementFinder(service, Handler(Looper.getMainLooper()), ::active, progress, done)
+  fun onPage(page:LocalScreenTree) {
+   if (!active()) return
+   if (!NavigationTransition.sameWindow(tree,page)) { done(STALE); return }
+   finder.find(page,query,::onPage)
+  }
+  onPage(tree)
+ }
+
  /** A direct voice request is bound to the spoken-on window. No launching, OCR or planner. */
  fun byName(service: PhoneAccessibilityService, spokenOn: LocalScreenStamp, target: NavigationGoal.VoiceTarget,
   current: () -> Boolean, done: (String) -> Unit) {

@@ -29,10 +29,9 @@ internal class AdaptiveNavigation(
  private val task = NavigationTask.parse(goal)
  private val destination get() = task?.active?.button
  private val search get() = task?.active?.find
- private var pages = 0
- private val seenPages = mutableSetOf<List<SearchItem>>()
  private val startedInGuideMode = service.guideOnly()
  private val main = Handler(Looper.getMainLooper())
+ private val finder = LocalElementFinder(service,main,::current,progress,::finish)
  private var live = true
  private var request: DialogueRequest? = null
  private val visited = mutableSetOf<String>()
@@ -100,7 +99,7 @@ internal class AdaptiveNavigation(
   }
   if (!visited.add(before.fingerprint)) { finish("Экран уже встречался. Не повторяю переход."); return }
   task?.let { progress(it.status) }
-  search?.let { findItem(before, it); return }
+  search?.let { finder.find(before, it, ::observe); return }
   if (allowLocalVision && Build.VERSION.SDK_INT >= 34) {
    progress("Проверяю кнопки на телефоне")
    scan(before,
@@ -111,40 +110,6 @@ internal class AdaptiveNavigation(
     changed = { recover(before) },
     success = { proof -> plan(before,proof) })
   } else plan(before,null)
- }
-
- private fun findItem(before: LocalScreenTree, query:String) {
-  val ranked = before.items.groupBy { ElementSearch.score(query,it.names,it.id) }
-  val best = ranked.keys.maxOrNull() ?: 0
-  if (best > 0) {
-   val hit = ranked[best]?.singleOrNull()
-   if (hit == null) { finish("Есть несколько совпадений. Выбери вручную."); return }
-   val fresh = LocalScreenState.capture(service)
-   if (fresh == null || !LocalScreenState.sameActionable(before,fresh) || fresh.items != before.items)
-    finish("Экран изменился, подсветка отменена.")
-   else if (service.highlightControl(hit.bounds)) finish("Выделил совпадение для «$query». Ничего не нажимал.")
-   else finish("Не удалось показать рамку.")
-   return
-  }
-  scrollToNext(before)
- }
-
- private fun scrollToNext(before:LocalScreenTree) {
-  if (startedInGuideMode || service.guideOnly()) { finish("В режиме подсказок не прокручиваю."); return }
-  if (pages >= 4 || before.forward != 1 || !seenPages.add(before.items)) {
-   finish("Поиск остановлен. Дальше нет однозначной прокрутки, список повторился или достигнут лимит."); return
-  }
-  val fresh = LocalScreenState.capture(service)
-  if (fresh == null || !LocalScreenState.sameActionable(before,fresh) || fresh.forward != 1) {
-   recover(before); return
-  }
-  pages++
-  progress("Поиск · прокрутка $pages из 4")
-  service.scrollVerified(true, before.stamp.window, ::current) { ok, _ ->
-   if (!current()) return@scrollVerified
-   if (!ok) { finish("Прокрутка не подтверждена. Не повторяю."); return@scrollVerified }
-   NavigationTransition.observe(service,main,before,::current,::finish, scrolling = true) { observe(it) }
-  }
  }
 
  private fun scan(before: LocalScreenTree, failed: () -> Unit, changed: () -> Unit,
@@ -194,8 +159,8 @@ internal class AdaptiveNavigation(
     return
    }
   }
-  if (learnedRoute == null && destination != null && before.forward == 1 && pages < 4 && !service.guideOnly() && !startedInGuideMode) {
-   scrollToNext(before); return
+  if (learnedRoute == null && destination != null && before.forward == 1 && finder.canScroll) {
+   finder.scroll(before,::observe); return
   }
   if (!allowPlanner) {
    finish("Кнопка «$destination» недоступна на этом экране. DeepSeek не вызывался."); return
@@ -306,15 +271,15 @@ internal class AdaptiveNavigation(
    // This is the last action requested. Never plan another click after it,
    // even at the step limit or if the new screen has other allowed buttons.
    val reached = task?.verified(if (key(label) == "поиск") "Поиск" else label) == true
-   seenPages.clear()
+   finder.nextStage()
    if (reached) {
     if (!checkRoute()) return@observe
     // Deliver typed evidence only after every requested transition was observed.
     // No OK path for partial, guide-only, ambiguous or timed-out actions.
     // The durable format is click-only. Never offer an incomplete route if reaching
     // this goal also required a scroll (pages is monotonic for the entire task).
-    if (learnedRoute == null && pages == 0) task?.history?.toList()?.let { onGoalReached?.invoke(it) }
-    val note = if (onGoalReached != null && pages > 0)
+    if (learnedRoute == null && finder.pages == 0) task?.history?.toList()?.let { onGoalReached?.invoke(it) }
+    val note = if (onGoalReached != null && finder.pages > 0)
      " Этот маршрут не предложен для сохранения: потребовалась прокрутка, её повтор пока не поддерживается." else ""
     finish("Переход завершён. Больше ничего не нажимаю." + note)
    } else observe(after)

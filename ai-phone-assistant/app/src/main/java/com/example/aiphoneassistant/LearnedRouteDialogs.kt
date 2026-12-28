@@ -8,6 +8,13 @@ import android.widget.Toast
 internal class LearnedRouteDialogs(private val activity:Activity,
  private val launch:(LearnedRoute)->Unit) {
  private val store=LearnedRouteStore(activity)
+ @Suppress("DEPRECATION")
+ private fun appName(pkg:String) = runCatching {
+  val manager=activity.packageManager
+  val label=manager.getApplicationLabel(manager.getApplicationInfo(pkg,0)).toString()
+   .replace(Regex("""[\p{Cc}\p{Cf}]""")," ").trim().take(60)
+  label.takeUnless { it.isBlank() || it==pkg }
+ }.getOrNull()
  private fun tell(message:String) = Toast.makeText(activity,message,Toast.LENGTH_LONG).show()
  fun show() {
   val enabled=store.isEnabled()
@@ -15,8 +22,16 @@ internal class LearnedRouteDialogs(private val activity:Activity,
   val rows=if(enabled) store.all() else emptyList()
   val options=mutableListOf<Pair<String,()->Unit>>()
   if (receipt!=null) options += "Сохранить последний успешный маршрут…" to { review(receipt) }
+  val names=rows.map { it.packageName }.distinct().associateWith(::appName)
+  val versions=names.keys.associateWith { LearnedRouteIntegration.version(activity,it) }
   rows.forEach { route ->
-   options += "${route.steps.joinToString(" → ")}\n${route.packageName}" to { details(route) }
+   val name=names[route.packageName] ?: route.packageName
+   val state=when(versions[route.packageName]) {
+    null -> " · недоступно"
+    route.packageVersion -> ""
+    else -> " · версия изменилась"
+   }
+   options += "$name$state\n${route.steps.joinToString(" → ")}" to { details(route) }
   }
   if(enabled && rows.isNotEmpty()) options += "Удалить все маршруты…" to {
    confirm("Удалить все маршруты?","Сохранённые маршруты нельзя будет восстановить.","Удалить") {

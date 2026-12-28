@@ -155,9 +155,22 @@ class DialogueService : Service() {
  /** Return true when this final utterance was a local control. No partial can start a plan. */
  private fun hearFinalControl(raw: String, duringPlayback: Boolean, stamp: LocalScreenStamp?): Boolean {
   val directed = DialogueAudioGate.directed(raw)
-  if (duringPlayback && directed == null) return false
-  if ((busy || refinementInFlight) && directed == null && !partialBarge) return false
-  val input = turns.classify(directed ?: raw)
+  val interrupting = duringPlayback || busy || refinementInFlight || partialBarge
+  if (interrupting && directed == null) {
+   if (!partialBarge) return false
+   // The recognizer withdrew its original wake/stop hypothesis. The partial can only cancel.
+   partialBarge = false
+   main.removeCallbacks(partialTimeout)
+   turns.clear(); turn = null
+   update("Действие остановлено. Не расслышал обращение. Назови задачу заново.")
+   if (duringPlayback) resumeAfterQuietGap() else resumeListening()
+   return true
+  }
+  val classified = turns.classify(directed ?: raw)
+  // “Дипсик, найди …” is a complete replacement even without “новая задача”.
+  // The turn machine still rejects unsupported goals and already dispatched actions.
+  val input = if (interrupting && classified == DialogueTurnMachine.Input.Other && !directed.isNullOrEmpty())
+   DialogueTurnMachine.Input.Replace(directed) else classified
   if (input == DialogueTurnMachine.Input.Other && !partialBarge && directed?.isEmpty() != true) return false
   val isolatedWake = directed?.isEmpty() == true
   val wasLatched = partialBarge
@@ -190,7 +203,7 @@ class DialogueService : Service() {
    // Speaker echo may mix into the suffix. Show the candidate but never act on it
    // until the user confirms in a different capture generation after a quiet interval.
    overlapConfirmation = answer.turn
-   speak("Новая задача: «${answer.turn.goal}». Если верно, после моего ответа скажи «да, измени».",localOnly=true)
+   speak("Новая задача «${answer.turn.goal}». Если верно, после моего ответа скажи два слова подряд. Первое — «да», второе — «измени».",localOnly=true)
   } else launchCorrection(answer.turn,stamp)
   return true
  }
@@ -252,6 +265,10 @@ class DialogueService : Service() {
   if (intent?.action == STOP) {
    finish("Диалог завершён")
   } else if (intent?.action == START && !active) {
+   if (PhoneAccessibilityService.instance?.navigationBusy() == true) {
+    finish("Заверши навигацию или запись сценария перед началом диалога.")
+    return START_NOT_STICKY
+   }
    val session = ++sessionGeneration
    lastRecognized = ""
    lastPlanningStatus = ""
@@ -538,13 +555,13 @@ class DialogueService : Service() {
     }
     return
    }
-   if (DialogueAudioGate.confirm(text)) {
+   if (DialogueStandby.editConfirmation(text)) {
     update("Нет ожидающего изменения. Ничего не выполняю.")
     resumeListening()
     return
    }
    // While already listening, existing address/house follow-ups and wake+new commands keep their handlers.
-   val freshRequest = turns.current() == null && !sentDeviceAction && Regex(
+   val freshRequest = (turns.current() == null || sentDeviceAction) && Regex(
     """^давай[ ,]+(?:найди|поищи|покажи|сравни|открой|прочитай|расскажи|объясни|посмотри)\s+""", RegexOption.IGNORE_CASE
    ).containsMatchIn(text)
    if (!freshRequest && !VoiceFollowUp.isCorrectionIntent(text) && turns.classify(text) != DialogueTurnMachine.Input.Other &&
@@ -580,7 +597,7 @@ class DialogueService : Service() {
   if(CarMode.active(this) && ScreenCommand.key(text) in setOf("прочитай сообщения","прочитай входящие сообщения")){
    val messages=CarNotifications.take();speak(if(messages.isEmpty())"Нет новых доступных сообщений." else messages.joinToString(". "),localOnly=true);return
   }
-  if(ScreenCommand.key(text) in setOf("проанализируй экран через нейросеть","анализ снимка через нейросеть","проанализируй снимок экрана")){
+  if(DialogueStandby.requestsVision(text)){
    val service=PhoneAccessibilityService.instance
    if(service==null)speak("Управление экраном недоступно.",localOnly=true)
    else runDeviceCommand("Получаю локальный снимок…",localOnly=true){current,done->VisionCapture.request(service,commandScreen,current,done)}
@@ -596,6 +613,21 @@ class DialogueService : Service() {
   val lastAddress = recentAddress.also { recentAddress = null }
   val interrupted = deferredDraft.take()
   val offeredButtons = screenButtons.take()
+  if (ElementSearch.requested(text)) {
+   vpn.cancel()
+   tripCity.clear()
+   lastPlanningStatus = "Ищу кнопку на телефоне. DeepSeek не вызывался."
+   val service = PhoneAccessibilityService.instance
+   val query = ElementSearch.query(text)
+   if (query == null) {
+    speak("Назови одну кнопку, например «Найди кнопку Мои документы».", localOnly = true)
+   } else if (service == null || commandScreen == null) {
+    speak("Нет доступа к окну. Проверь службу управления экраном.", localOnly = true)
+   } else runDeviceCommand("Ищу «$query»…", timeoutMs = 30_000L, localOnly = true) { current, done ->
+    LocalScreenReader.find(service, commandScreen, query, current, ::update, done)
+   }
+   return
+  }
   val direct = NavigationGoal.voice(text)
   if (direct != null || ScreenCommand.key(text).startsWith("подсвети ")) {
    vpn.cancel()
@@ -780,6 +812,10 @@ class DialogueService : Service() {
    return
   }
   actions.localWorkflow(resolved ?: text)?.let { workflow ->
+   if (changedTurn && !DialogueAmendedPlan.allowedWorkflow(text,workflow)) {
+    speak("Не запускаю такой сценарий по поправке. Скажи команду отдельно.",localOnly=true)
+    return
+   }
    lastPlanningStatus = "Локальный проверяемый план. DeepSeek не вызывался."
    runDeviceCommand("Выполняю локальный сценарий…", timeoutMs = 60_000L) { current, done ->
     actions.executeWorkflow(workflow, current, { progress -> if (current()) update(progress) }, done)

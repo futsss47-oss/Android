@@ -640,13 +640,13 @@ class PhoneActions(private val context: Context) {
  }
 
  // Only a whole, single launch request is eligible. A second transcript never authorises a tap.
- private fun simpleName(text: String): String? {
+ private fun simpleName(text: String, allowConjunction: Boolean = false): String? {
   val name = ScreenCommand.launchTarget(text) ?: return null
   if (name.length !in 1..100 || '?' in text || name.any { it in ",;:" } ||
    CommandExpectations.required(text) != null || ScreenCommand.mapQuery(text) != null ||
    ScreenCommand.taxiAddress(text) != null || SystemSettingsCommand.parse(text) != null) return null
   val key = spokenKey(name)
-  if (key.isEmpty() || key.split(' ').any { it in reservedWords }) return null
+  if (key.isEmpty() || key.split(' ').any { it in reservedWords && !(allowConjunction && it == "и") }) return null
   return name
  }
  private val reservedWords = setOf("сайт","и","не","потом","затем","нажми","введи","впиши","отправь",
@@ -655,11 +655,17 @@ class PhoneActions(private val context: Context) {
 
  internal fun lookupLaunch(text: String, alternatives: List<String> = emptyList(),
   catalog: List<InstalledApp>? = null): LaunchLookup? {
-  val name = simpleName(text) ?: return null
-  val other = alternatives.take(2).mapNotNull(::simpleName).filter {
+  val name = simpleName(text, allowConjunction = true) ?: return null
+  val directory = directory(availableApps(catalog ?: installedApps()))
+  // “и” can be part of a launcher title. Only admit the entire installed label.
+  // Never fuzzy-match two spoken apps as a single launch or drop the second half.
+  fun singleTitle(value: String) = "и" !in spokenKey(value).split(' ') || directory.exact(value).isNotEmpty()
+  if (!singleTitle(name)) return null
+  val other = alternatives.take(2).mapNotNull { simpleName(it, allowConjunction = true) }.filter {
+   singleTitle(it) &&
    HappAppIdentity.kind(it) == HappAppIdentity.NameKind.OTHER && !TripAppIdentity.name(it)
   }
-  val result = directory(availableApps(catalog ?: installedApps())).resolve(name, other)
+  val result = directory.resolve(name, other)
   if (result.matches.isEmpty() && !result.stale && spokenKey(name) in
    setOf("карты", "карту", "навигатор", "браузер", "поиск", "меню", "vpn", "впн") &&
    !spokenKey(text).contains(" приложение ")) return null

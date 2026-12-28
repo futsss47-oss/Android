@@ -82,6 +82,12 @@ internal object DialogueRuntimeReplay {
    }
    val service=checkNotNull(DialogueService.instance)
    val machine=field("turns").get(service) as DialogueTurnMachine
+   val simple = "Открой Блокнот и нажми Поиск"
+   val explicit = PhoneActions.LocalWorkflow(checkNotNull(WorkflowParser.parse(simple)),emptyMap())
+   check(DialogueAmendedPlan.allowedWorkflow(simple,explicit))
+   check(!DialogueAmendedPlan.allowedWorkflow("Покажи заметки",explicit))
+   val other = "Открой Блокнот и нажми Архив"
+   check(!DialogueAmendedPlan.allowedWorkflow(other,PhoneActions.LocalWorkflow(checkNotNull(WorkflowParser.parse(other)),emptyMap())))
    fun listener(id:String?=null)=factory.invoke(service,field("sessionGeneration").getInt(service),
     field("recognitionGeneration").getInt(service),id) as RecognitionListener
    val initial="Найди дворники для Honda Jade до 3000 рублей"
@@ -117,6 +123,26 @@ internal object DialogueRuntimeReplay {
    ui {
     listener().onResult(json("нет"))
     check(field("overlapConfirmation").get(service)==null && machine.current()==null) { "Decline failed" }
+    val (_,withdrawn)=seed(false)
+    val changed=listener()
+    changed.onPartialResult(part("стой"))
+    changed.onResult(json("давай до 1000"))
+    check(machine.current()==null && field("activeRequest").get(service)==null &&
+     !field("partialBarge").getBoolean(service) && !field("busy").getBoolean(service)) {
+     "A withdrawn partial wake word authorized an edit"
+    }
+    check(field("activeRequest").get(service)!==withdrawn)
+    seed(true)
+    listener("test-playback").onResult(json("Дипсик, найди зимние перчатки"))
+    val replacement=field("overlapConfirmation").get(service) as? DialogueTurnMachine.Turn
+    check(replacement?.goal=="найди зимние перчатки" && field("activeRequest").get(service)==null) {
+     "Wake plus full replacement must be held for confirmation"
+    }
+   }
+   SystemClock.sleep(650)
+   ui {
+    listener().onResult(json("Да, измени?"))
+    check(field("overlapConfirmation").get(service)==null && machine.current()==null)
     seed(true)
     listener("test-playback").onResult(json(correction))
     val offered=checkNotNull(field("overlapConfirmation").get(service))
@@ -138,10 +164,14 @@ internal object DialogueRuntimeReplay {
     listener().onResult(json(correction))
     check(machine.current()==null && field("activeRequest").get(service)==null &&
      DialogueService.lastStatus.contains("Не повторяю")) { "Dispatched action was repeated" }
+    listener().onResult(json("Найди кнопку Мои документы"))
+    check(DialogueService.lastPlanningStatus.contains("Ищу кнопку на телефоне") && field("activeRequest").get(service)==null)
+    listener().onResult(json("Найди кнопку Оплатить"))
+    check(DialogueService.lastStatus.contains("Назови одну кнопку") && field("activeRequest").get(service)==null)
     listener().onResult(json("стоп"))
    }
    waitFor("VOICE stop",5_000) { var stopped=false; ui {stopped=DialogueService.instance==null}; stopped }
-   return "echo, partial, amendment, stale, overlap, uncertain, stop"
+   return "echo, partial, amendment, stale, overlap, uncertain, stop, withdrawn cue, replacement, local search"
   } finally {
    ui {
     ctx.stopService(Intent(ctx,DialogueService::class.java))

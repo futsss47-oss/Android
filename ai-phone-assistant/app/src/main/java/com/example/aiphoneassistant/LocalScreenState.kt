@@ -95,7 +95,7 @@ internal object LocalScreenState {
     hash.update(value.toByteArray(Charsets.UTF_8))
     hash.update(0)
    }
-   fun walk(node: AccessibilityNodeInfo, depth: Int, path: String) {
+   fun walk(node: AccessibilityNodeInfo, depth: Int, path: String, enclosing: MutableSet<String>? = null) {
     if (incomplete || !node.isVisibleToUser || node.windowId != stamp.window.windowId ||
      node.packageName?.toString() != stamp.window.packageName) return
     if (++visited > 500 || depth > 30) { incomplete = true; return }
@@ -114,10 +114,22 @@ internal object LocalScreenState {
     if (labels.size < 45) names.forEach { if (labels.size < 45) labels += it }
     if (available && node.isScrollable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }) forward++
     val isClick = node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+    // A row often owns the click while a child TextView owns its caption. Only
+    // enrich highlight suggestions, never promote a descendant to a click target.
+    var captions = if (available && !editable && !node.isPassword && !node.isCheckable &&
+     !node.isClickable && !node.isScrollable) enclosing else null
+    if (captions != null && captions.size < 2 && !bounds.isEmpty && frame.contains(bounds))
+     captions.addAll(names)
+    var searchIndex = -1
     if (!editable && !node.isPassword && isClick && !bounds.isEmpty && frame.contains(bounds)) {
      if (buttons.size < 25) names.forEach { if (buttons.size < 25) buttons += it }
-     if (available && !node.isCheckable && names.all(ScreenCommand::isNavigationLabel))
+     if (available && !node.isCheckable && names.all(ScreenCommand::isNavigationLabel)) {
+      if (names.isEmpty() && !node.isScrollable) {
+       searchIndex = items.size
+       captions = linkedSetOf()
+      }
       items += SearchItem(names, node.viewIdResourceName, bounds)
+     }
      val allowed = names.firstOrNull { safeLabel(it, stamp.window.packageName) }
      if (allowed != null && names.all(ScreenCommand::isNavigationLabel) && available && !node.isCheckable)
       controls += LocalControl(identity, path, allowed, bounds)
@@ -130,7 +142,10 @@ internal object LocalScreenState {
     for (i in 0 until node.childCount) {
      if (incomplete) break
      val child = node.getChild(i) ?: continue
-     try { walk(child, depth + 1, "$path.$i") } finally { child.recycle() }
+     try { walk(child, depth + 1, "$path.$i", captions) } finally { child.recycle() }
+    }
+    if (searchIndex >= 0) captions?.singleOrNull()?.takeIf(ScreenCommand::isNavigationLabel)?.let { caption ->
+     items[searchIndex] = items[searchIndex].copy(names = listOf(caption))
     }
    }
    walk(root, 0, "0")

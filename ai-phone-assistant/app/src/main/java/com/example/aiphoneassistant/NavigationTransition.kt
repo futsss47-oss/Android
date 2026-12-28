@@ -28,7 +28,8 @@ internal object NavigationTransition {
     if (!current()) return
     val after = LocalScreenState.capture(service)
     if (after == null || !sameWindow(before, after)) {
-     stopped("После нажатия окно изменилось или недоступно. Дальше не перехожу.")
+     stopped(if (scrolling) "Окно изменилось или недоступно. Поиск остановлен."
+      else "После нажатия окно изменилось или недоступно. Дальше не перехожу.")
      return
     }
     if ((if (scrolling) before.items != after.items else moved(before, after)) && previous?.let { LocalScreenState.sameActionable(it, after) &&

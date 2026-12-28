@@ -10,8 +10,10 @@ class PhoneAccessibilityService : AccessibilityService() {
    private set
  }
  private val assistantOverlay by lazy { AssistantOverlay(this) }
- internal fun updateAssistantOverlay(message:String,active:Boolean) =
-  assistantOverlay.update(message,active && getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("overlay_enabled",false))
+ internal fun updateAssistantOverlay(message:String,active:Boolean) {
+  if (!active) assistantOverlay.hide()
+  else assistantOverlay.update(message,getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("overlay_enabled",false))
+ }
  internal fun highlightControl(bounds:android.graphics.Rect) = assistantOverlay.highlight(bounds)
  internal fun guideOnly() = getSharedPreferences("assistant_controls", MODE_PRIVATE).getBoolean("guide_only", false)
  internal fun navigationBusy() = adaptive != null || recorder != null
@@ -59,6 +61,7 @@ class PhoneAccessibilityService : AccessibilityService() {
  private fun observeWindow(window: VoiceScreenWindow) {
   val previous = observedWindow
   if (previous != window) {
+   if (previous != null) assistantOverlay.clearMark()
    screenRevision++
    if (previous != null && previous.packageName != window.packageName) appRevision++
    observedWindow = window
@@ -66,7 +69,10 @@ class PhoneAccessibilityService : AccessibilityService() {
  }
  override fun onAccessibilityEvent(event: AccessibilityEvent?) {
   if (event == null) return
-  if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) screenRevision++
+  if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+   screenRevision++
+   assistantOverlay.clearMark()
+  }
   recorder?.let { active ->
    // An event from any other package never contributes to the recipe.
    if(event.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED && event.packageName?.toString()==active.appPackage && !DropdownCommand.blockedPackage(active.appPackage)) {
@@ -1091,14 +1097,17 @@ class PhoneAccessibilityService : AccessibilityService() {
 
  /** Scroll only one unambiguous visible container, then verify changed screen. No repeat on unknown result. */
  internal fun scrollVerified(down: Boolean, window: VoiceScreenWindow, isCurrent: () -> Boolean,
+  expected: LocalScreenTree? = null,
   callback: (Boolean,String) -> Unit) = scrollActionVerified(
-   if(down)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,window,isCurrent,callback)
- internal fun scrollActionVerified(action:Int, window:VoiceScreenWindow,isCurrent:()->Boolean,callback:(Boolean,String)->Unit){
+   if(down)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,window,isCurrent,expected,callback)
+ internal fun scrollActionVerified(action:Int, window:VoiceScreenWindow,isCurrent:()->Boolean,
+  expected: LocalScreenTree? = null, callback:(Boolean,String)->Unit){
   require(action in setOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
    AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id,AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id))
   cancelClick()
   val before = LocalScreenState.capture(this)
-  if (before == null || before.stamp.window != window || before.privateText || before.adOrModal) {
+  if (before == null || before.stamp.window != window || before.privateText || before.adOrModal ||
+   (expected != null && (!LocalScreenState.sameActionable(expected,before) || before.items != expected.items || before.forward != 1))) {
    callback(false,"Экран не подтверждён для прокрутки."); return
   }
   val root = rootInActiveWindow ?: run { callback(false,"Экран недоступен.");return }
@@ -1113,14 +1122,16 @@ class PhoneAccessibilityService : AccessibilityService() {
   val dispatched = try {
    collect(root,0)
    val node=nodes.singleOrNull()
-   seen<=500 && node!=null && isCurrent() && foregroundWindow()==window && node.refresh() &&
-    node.isVisibleToUser && node.isEnabled && node.performAction(action)
+   seen<=500 && node!=null && isCurrent() && screenStamp()==before.stamp && node.refresh() &&
+    node.isVisibleToUser && node.isEnabled && node.isScrollable && node.actionList.any { it.id == action } &&
+    runCatching { node.performAction(action) }.getOrDefault(false)
   } finally {root.recycle();nodes.forEach { it.recycle() }}
   if(!dispatched){callback(false,"Нет одного подходящего прокручиваемого элемента или Android отклонил действие.");return}
   val deadline=android.os.SystemClock.elapsedRealtime()+2_500
   val poll=object:Runnable {
    override fun run() {
-    if(pendingClick!==this || !isCurrent()){cancelClick();return}
+    if(pendingClick!==this)return
+    if(!isCurrent()){cancelClick();return}
     val current=LocalScreenState.capture(this@PhoneAccessibilityService)
     if(foregroundWindow()!=window || current?.privateText==true || current?.adOrModal==true) {
      cancelClick();callback(false,"Окно изменилось; прокрутка не подтверждена.");return

@@ -57,10 +57,8 @@ final class ScreenVisionClient {
         }
     }
 
-    ScreenVisionReport analyze(URI endpoint, String model, String apiKey, String question, byte[] jpeg)
+    static void validateSettings(URI endpoint, String model, String apiKey, String question)
             throws ScreenVisionException {
-        if (!started.compareAndSet(false,true)) throw new ScreenVisionException("Для нового запроса снова проверь снимок.");
-        checkCurrent();
         if (endpoint == null || !"https".equalsIgnoreCase(endpoint.getScheme()) || endpoint.isOpaque() ||
                 endpoint.getHost() == null || endpoint.getHost().isEmpty() || endpoint.getRawUserInfo() != null ||
                 endpoint.getRawQuery() != null || endpoint.getRawFragment() != null ||
@@ -70,6 +68,13 @@ final class ScreenVisionClient {
             throw new ScreenVisionException("Проверь имя модели, ключ и длину вопроса.");
         for (int i=0;i<apiKey.length();i++) if (apiKey.charAt(i)<33 || apiKey.charAt(i)>126)
             throw new ScreenVisionException("В ключе есть недопустимые символы.");
+    }
+
+    ScreenVisionReport analyze(URI endpoint, String model, String apiKey, String question, byte[] jpeg)
+            throws ScreenVisionException {
+        if (!started.compareAndSet(false,true)) throw new ScreenVisionException("Для нового запроса снова проверь снимок.");
+        checkCurrent();
+        validateSettings(endpoint,model,apiKey,question);
         if (jpeg == null || jpeg.length<5 || jpeg.length>MAX_JPEG ||
                 jpeg[0]!=(byte)0xff || jpeg[1]!=(byte)0xd8 || jpeg[2]!=(byte)0xff ||
                 jpeg[jpeg.length-2]!=(byte)0xff || jpeg[jpeg.length-1]!=(byte)0xd9)

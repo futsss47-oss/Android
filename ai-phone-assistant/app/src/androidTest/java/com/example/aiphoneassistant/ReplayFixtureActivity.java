@@ -223,6 +223,15 @@ public final class ReplayFixtureActivity extends Activity {
                 button("Поиск", "primary");
                 button("Поиск", "secondary");
                 break;
+            case "nested_caption":
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOnClickListener(v -> report("bad_click"));
+                TextView caption = new TextView(this);
+                caption.setText("Звук и вибрация");
+                caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                tile.addView(caption);
+                surface.addView(tile, new LinearLayout.LayoutParams(-1, 86));
+                break;
             case "search_old":
             case "search_advert":
             case "search_late":

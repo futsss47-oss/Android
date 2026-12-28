@@ -40,6 +40,10 @@ internal object VisionReviewReplay {
     check(form().findViewWithTag<ImageView>("vision_preview")?.drawable!=null){"No decoded preview"}
     form().findViewWithTag<EditText>("vision_endpoint").setText("https://vision.invalid/v1/chat/completions")
     form().findViewWithTag<EditText>("vision_model").setText("fixture-model")
+    form().findViewWithTag<EditText>("vision_key").setText("bad key")
+    check(form().findViewWithTag<Button>("vision_send").performClick())
+    check(form().findViewWithTag<android.widget.TextView>("vision_status").text.contains("ключе") &&
+     form().findViewWithTag<ImageView>("vision_preview")?.drawable!=null) { "Invalid key consumed the frame" }
     form().findViewWithTag<EditText>("vision_key").setText("synthetic-nonsecret")
     form().findViewWithTag<EditText>("vision_question").setText("Прочитай таблицу")
     check(form().findViewWithTag<Button>("vision_send").performClick())

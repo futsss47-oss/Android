@@ -59,11 +59,15 @@ internal class DialogueStandby(private var idleTimeoutMs: Long = 5_000) {
 
   private val wakePrefix = Regex("""^\s*(?:дип[\s-]*(?:сик|сек)|deep[\s-]*seek)(?=\s|[,!:])[,!:\s]+(.+)$""", RegexOption.IGNORE_CASE)
   private val actionPrefix = Regex("""^(?:открой|откройте|запусти|зайди|нажми|выбери|найди|поищи|покажи|подсвети|прочитай|построй|введи|включи|выключи|прокрути|запомни|выполни|стоп|останови|перейди|вызови)(?:\s|$)""", RegexOption.IGNORE_CASE)
+  private val visionRequests = setOf("проанализируй экран через нейросеть", "анализ снимка через нейросеть",
+   "проанализируй снимок экрана")
+  fun requestsVision(text: String) = ScreenCommand.key(text) in visionRequests
+  fun editConfirmation(text: String) = ScreenCommand.key(text) in setOf("да измени", "подтверждаю изменение")
   /** Empty = isolated wake; null = no authorization to wake. Never forwards background speech. */
   fun wakeCommand(text: String): String? {
    if (isWakeWord(text)) return ""
    val command = wakePrefix.matchEntire(text)?.groupValues?.get(1)?.trim() ?: return null
-   return command.takeIf { it.length in 1..500 && actionPrefix.containsMatchIn(it) }
+   return command.takeIf { it.length in 1..500 && (actionPrefix.containsMatchIn(it) || requestsVision(it) || editConfirmation(it)) }
   }
 
   fun isWakeWord(text: String): Boolean =

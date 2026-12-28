@@ -15,11 +15,12 @@ internal object DialogueAudioGate {
  // null = not addressed; empty string = wake only; preserve full utterance for classifier.
  fun directed(raw:String):String? {
   val text=raw.trim()
-  if(text.length !in 1..500)return null
+  // An overlong addressed phrase may revoke pending work, never execute a truncated suffix.
+  if(text.length>500)return if(wake.containsMatchIn(text)||stopCue.containsMatchIn(text)) "" else null
   wake.find(text)?.let { return text.substring(it.range.last+1).trimStart { c -> !c.isLetterOrDigit() } }
   return text.takeIf { stopCue.containsMatchIn(it) }
  }
- fun confirm(raw:String) = ScreenCommand.key(raw) in setOf("да измени","подтверждаю изменение")
+ fun confirm(raw:String) = '?' !in raw && DialogueStandby.editConfirmation(raw)
 }
 
 /** Per-capture listener routing shared by the real Vosk/GigaAM microphone and replay.

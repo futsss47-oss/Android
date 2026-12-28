@@ -27,7 +27,7 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   setColor(color);setStroke(dp(1),border);cornerRadius=dp(12).toFloat()
  }
  fun update(message:String,visible:Boolean) {
-  if(!visible){hide();return}
+  if(!visible){hidePanel();return}
   val manager=wm?:return
   if(panel==null){
    val body=LinearLayout(service).apply {
@@ -101,5 +101,6 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   return false
  }
  fun clearMark(){generation++;mark?.let{runCatching{wm?.removeViewImmediate(it)}};mark=null}
- fun hide(){clearMark();panel?.let {runCatching {wm?.removeViewImmediate(it)}};panel=null;text=null}
+ private fun hidePanel(){panel?.let {runCatching {wm?.removeViewImmediate(it)}};panel=null;text=null}
+ fun hide(){clearMark();hidePanel()}
 }

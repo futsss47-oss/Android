@@ -111,7 +111,7 @@ class MainActivity : Activity() {
   addButton("Изученные маршруты") { LearnedRouteDialogs(this, ::selectLearnedRoute).show() }
   addButton("Обучить сценарию") { recordWorkflow() }
   root.addView(TextView(this).apply {
-   text = "В диалоге скажи «Подсвети фильтры» или «Нажми поиск». Для запуска сохранённого сценария введи «Выполни сценарий …» и нажми «Выполнить без ИИ»."
+   text = "В открытом приложении скажи «Дипсик, найди кнопку Мои документы». Помощник может прокрутить список вниз до четырёх раз и только подсветит совпадение. Для перехода скажи «Нажми поиск». Для запуска сохранённого сценария введи «Выполни сценарий …» и нажми «Выполнить без ИИ»."
   })
   heading("Настройки", 18f, 16)
   addButton("Распознавание речи") { startActivity(Intent(this, RecognitionSettingsActivity::class.java)) }
@@ -337,6 +337,10 @@ class MainActivity : Activity() {
  }
 
  private fun startDialogue() {
+  if (PhoneAccessibilityService.instance?.navigationBusy() == true) {
+   result.text = "Заверши навигацию или запись сценария перед началом диалога."
+   return
+  }
   try {
    startForegroundService(Intent(this, DialogueService::class.java).setAction(DialogueService.START))
   } catch (error: Exception) {

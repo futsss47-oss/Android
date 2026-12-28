@@ -188,6 +188,12 @@ internal object ScreenReplay {
    val byPackage = checkNotNull(actions.lookupLaunch("Запусти sputnik$suffix", catalog = list))
    check(!byPackage.automatic && newcomer in byPackage.matches)
    check(actions.lookupLaunch("Открой неизвестный инструмент $suffix", catalog = list)?.matches?.isEmpty() == true)
+   val combined = candidate("test.combined$suffix","Радио и музыка $suffix")
+   val compound = checkNotNull(actions.lookupLaunch("Открой радио и музыка $suffix",catalog = list + combined))
+   check(compound.automatic && compound.matches.single() == combined)
+   check(actions.lookupLaunch("Открой радио и музыка $suffix",catalog = list) == null)
+   check(actions.lookupLaunch("Открой Календарь и Telegram",catalog = list) == null)
+   check(actions.lookupLaunch("Открой Календарь и нажми Поиск",catalog = list) == null)
    report("app_dynamic_catalog")
    launch("unique")
    val screen = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
@@ -590,6 +596,43 @@ internal object ScreenReplay {
   verifyVoice("voice_duplicate","goal_ambiguous","Нажми поиск","none","несколько")
   verifyVoice("voice_checkout","controls_checkout","Нажми поиск","none","недоступно")
   verifyVoice("voice_guide","unique","Подсвети поиск","none","Выделил")
+  fun findButton(name:String, mode:String, query:String, phrase:String) {
+   launch(mode)
+   val service = checkNotNull(PhoneAccessibilityService.instance)
+   val done = CountDownLatch(1)
+   var message = ""
+   var scrolls = 0
+   val parsed = checkNotNull(ElementSearch.query("Найди кнопку $query"))
+   test.runOnMainSync {
+    val stamp = checkNotNull(service.screenStamp())
+    val atSpeech = if (name == "find_voice_stale") stamp.copy(screenRevision = stamp.screenRevision - 1) else stamp
+    LocalScreenReader.find(service,atSpeech,parsed,{true},{scrolls++}) { result ->
+     message = result
+     service.updateAssistantOverlay(result,true)
+     done.countDown()
+    }
+   }
+   check(done.await(10,TimeUnit.SECONDS) && marker() == "$mode:none" && phrase in message) {
+    "Voice search $name failed: $message, marker=" + marker()
+   }
+   check(if (mode == "find_below") scrolls in 1..4 else scrolls == 0)
+   test.runOnMainSync {
+    if (phrase == "Выделил") {
+     // Posting a dialogue status with the panel disabled must not remove the highlight.
+     val overlay = service.javaClass.getDeclaredMethod("getAssistantOverlay").apply { isAccessible = true }.invoke(service)
+     val markerView = AssistantOverlay::class.java.getDeclaredField("mark").apply { isAccessible = true }.get(overlay)
+     check((markerView as? android.view.View)?.isAttachedToWindow == true) { "Highlight hidden by status" }
+    }
+    service.updateAssistantOverlay("",false)
+   }
+   report(name)
+   outcomes += name
+  }
+  findButton("find_voice_nested","nested_caption","Звук и вибрация","Выделил")
+  findButton("find_voice_scroll","find_below","Мои документы","Выделил")
+  findButton("find_voice_stale","unique","Поиск","изменился")
+  findButton("find_voice_ambiguous","duplicate","Поиск","несколько")
+  findButton("find_voice_blocked","controls_checkout","Поиск","недоступно")
   val missing = checkNotNull(actions.localWorkflow("Выполни сценарий Несуществующий сценарий Replay QA"))
   check(missing.steps.isEmpty() && missing.error?.contains("Нет такого сценария") == true)
   report("missing_recipe_local")

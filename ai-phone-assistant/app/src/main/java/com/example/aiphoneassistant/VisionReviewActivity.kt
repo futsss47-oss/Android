@@ -128,7 +128,7 @@ class VisionReviewActivity:Activity(){
   root.removeAllViews()
   label("Анализ экрана",24f)
   label("Текущий экран",18f)
-  label("В голосовом диалоге открой нужное приложение и скажи «Проанализируй экран через нейросеть». На Android 14 и новее помощник откроет просмотр одного окна. Закрытые и защищённые окна пропускаются.")
+  label("В голосовом диалоге открой нужное приложение и скажи «Дипсик, проанализируй экран через нейросеть». На Android 14 и новее помощник откроет просмотр одного окна. Закрытые и защищённые окна пропускаются.")
   label("Уже есть скриншот?",18f)
   label("Выбери одно изображение на телефоне. Сначала увидишь точную копию для анализа. Выбор изображения ничего не отправляет.")
   status=label(notice)
@@ -196,7 +196,7 @@ class VisionReviewActivity:Activity(){
   keyField=token
   val send=button("Проверить отправку"){confirm(url,model,token,input)}
   send.tag="vision_send";input.tag="vision_question";url.tag="vision_endpoint";model.tag="vision_model";token.tag="vision_key"
-  status=label("Ничего не отправлено.")
+  status=label("Ничего не отправлено.").apply { tag="vision_status" }
   button("Отменить и закрыть"){finish()}
   root.requestFocus();scroll.post{scroll.scrollTo(0,0)}
  }
@@ -204,10 +204,10 @@ class VisionReviewActivity:Activity(){
   if(!resumed||bytes==null||client!=null||dialog!=null)return
   val ep=runCatching{URI(url.text.toString().trim())}.getOrNull()
   val m=model.text.toString().trim();val key=token.text.toString().trim();val q=question.text.toString().trim()
-  if(ep==null||ep.scheme!="https"||ep.host.isNullOrBlank()||ep.rawUserInfo!=null||ep.rawFragment!=null||ep.rawQuery!=null||
-    m.isBlank()||key.isBlank()||q.isBlank()||key.any{it<' '||it=='\u007f'}){
-   status.text="Укажи HTTPS endpoint без параметров и логина, модель, ключ и вопрос.";return
-  }
+  if(ep==null){status.text="Проверь HTTPS-адрес API.";return}
+  // Use the client's checks before consuming the one-shot frame or remembering a provider.
+  try { ScreenVisionClient.validateSettings(ep,m,key,q) }
+  catch(e:ScreenVisionException){status.text=e.message;return}
   val run=generation
   dialog=AlertDialog.Builder(this).setTitle("Отправить один снимок?")
    .setMessage("Получатель: ${ep.toASCIIString()}\nМодель: $m\nВопрос: $q\n\nБудут переданы показанное изображение и этот вопрос, а ключ будет использован для авторизации. Провайдер может взимать плату.")
@@ -217,10 +217,16 @@ class VisionReviewActivity:Activity(){
      bytes=null;token.text.clear();root.findViewWithTag<Button>("vision_send").isEnabled=false
      val call=ScreenVisionClient();client=call
      // Never save keys/questions/images or endpoints that might contain credentials in a custom path.
-     if(ep.path in setOf("/chat/completions","/v1/chat/completions")){
+     if(ep.rawPath in setOf("/chat/completions","/v1/chat/completions")){
       getSharedPreferences("vision_provider",MODE_PRIVATE).edit().putString("url",ep.toString()).putString("model",m).apply()
      }
-     status.text="Ожидаю ответ от ${ep.host}…"
+     root.removeAllViews()
+     releaseImage()
+     label("Анализ экрана",24f)
+     status=label("Ожидаю ответ от ${ep.host}…")
+     label("Снимок уже мог поступить провайдеру. Закрытие остановит ожидание ответа.")
+     button("Остановить ожидание и закрыть"){discard();finish()}
+     scroll.scrollTo(0,0)
      thread(name="vision-reviewed-request"){
       val result=try{true to call.analyze(ep,m,key,q,payload).render()}
       catch(e:ScreenVisionException){false to (e.message ?: "Не удалось получить анализ.")}
