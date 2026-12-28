@@ -468,13 +468,16 @@ internal object ScreenReplay {
    var task: AdaptiveNavigation? = null
    val goal = when (mode) {
     "adaptive_replan" -> "Открой раздел сохранённого"
+    "task_chain" -> "Меню → Фильтры"
+    "task_stop" -> "Открой меню, затем открой каталог"
+    "task_find" -> "Меню; Фильтры; Найди кнопку Каталог"
     "find_below" -> "Найди кнопку Мои документы"
     "goal_route", "adaptive_ocr", "goal_missing" -> "Открой фильтры товаров"
     else -> "Открой поиск"
    }
    test.runOnMainSync {
     task = AdaptiveNavigation(checkNotNull(PhoneAccessibilityService.instance),fixtureApp,goal,
-     vision,{}, { summary = it; outcome.countDown() }, allowPlanner = mode !in setOf("goal_missing", "goal_direct"),
+     vision,{}, { summary = it; outcome.countDown() }, allowPlanner = !mode.startsWith("task_") && mode !in setOf("goal_missing", "goal_direct"),
      planForReplay = { prompt,_ ->
       val step = calls.incrementAndGet()
       val label = when {
@@ -513,7 +516,9 @@ internal object ScreenReplay {
    if (mode == "adaptive_uncertain") check(summary.contains("не подтвердил нажатие")) { summary }
    if (mode in setOf("adaptive_icon", "adaptive_ocr", "goal_direct", "goal_route"))
     check("Переход завершён" in summary) { summary }
-   if (mode == "find_below") check("Выделил" in summary) { summary }
+   if (mode == "task_chain") check("Переход завершён" in summary && "Меню" in summary && "Фильтры" in summary) { summary }
+   if (mode == "task_stop") check("Этап 2 из 2" in summary && "Каталог" in summary) { summary }
+   if (mode == "task_find" || mode == "find_below") check("Выделил" in summary) { summary }
    if (mode == "goal_missing") check("DeepSeek не вызывался" in summary) { summary }
    if (mode == "goal_ambiguous") check("Несколько кнопок" in summary) { summary }
    outcomes += mode
@@ -525,6 +530,12 @@ internal object ScreenReplay {
   verifyAdaptive("adaptive_ocr",true,"clicks=1",0)
   verifyAdaptive("adaptive_icon_duplicates",true,"none",0)
   verifyAdaptive("adaptive_icon_secure",true,"none",0)
+  check(NavigationTask.parse("Меню → Оплати → Фильтры") == null)
+  check(NavigationTask.parse("Меню → Неизвестный шаг → Фильтры") == null)
+  check(NavigationTask.parse("Меню → Поиск → Каталог → Фильтры → Меню → Поиск") == null)
+  verifyAdaptive("task_chain",false,"clicks=2",0)
+  verifyAdaptive("task_stop",false,"clicks=1",0)
+  verifyAdaptive("task_find",false,"clicks=2",0)
   verifyAdaptive("find_below",false,"none",0)
   verifyAdaptive("goal_direct",false,"clicks=1",0)
   verifyAdaptive("goal_route",false,"clicks=2",1)

@@ -241,6 +241,9 @@ public final class ReplayFixtureActivity extends Activity {
                 scroll.addView(column);
                 surface.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
                 break;
+            case "task_chain":
+            case "task_stop":
+            case "task_find":
             case "goal_route":
                 routeFixture();
                 break;

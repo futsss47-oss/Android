@@ -24,8 +24,9 @@ internal class AdaptiveNavigation(
   val hits: List<ScreenOcr.NavigationHit>)
  private data class Target(val label: String, val named: LocalControl? = null, val visual: ScreenOcr.NavigationHit? = null)
  private val pkg = app.component.packageName
- private val destination = NavigationGoal.destinationForTask(goal)
- private val search = ElementSearch.query(goal)
+ private val task = NavigationTask.parse(goal)
+ private val destination get() = task?.active?.button
+ private val search get() = task?.active?.find
  private var pages = 0
  private val seenPages = mutableSetOf<List<SearchItem>>()
  private val startedInGuideMode = service.guideOnly()
@@ -45,12 +46,14 @@ internal class AdaptiveNavigation(
   request?.cancel()?.let { c -> thread(name = "cancel-adaptive") { c.disconnect() } }
   request = null
   main.removeCallbacksAndMessages(null)
-  done((reports + message).joinToString("\n"))
+  val remaining = if (task != null && task.steps.size > 1 && !message.startsWith("Переход завершён") && !message.startsWith("Выделил совпадение")) listOf("Остановка · " + task.status) else emptyList()
+  done((reports + remaining + message).joinToString("\n"))
  }
  fun start() {
   if (!ScreenCommand.isNavigationLabel(goal) || goal.length !in 3..240) {
    finish("Цель требует ручного действия или уточнения."); return
   }
+  if (task == null && NavigationTask.compound(goal)) { finish("Не удалось разобрать весь маршрут. Ничего не открывал."); return }
   if (!allowPlanner && destination == null && search == null) {
    finish("Для локального перехода назови одну кнопку навигации."); return
   }
@@ -85,7 +88,8 @@ internal class AdaptiveNavigation(
    finish("Экран изменился, содержит чувствительные элементы или недоступен. Действия остановлены."); return
   }
   if (!visited.add(before.fingerprint)) { finish("Экран уже встречался. Не повторяю переход."); return }
-  if (search != null) { findItem(before, search); return }
+  task?.let { progress(it.status) }
+  search?.let { findItem(before, it); return }
   if (allowLocalVision && Build.VERSION.SDK_INT >= 34) {
    progress("Проверяю кнопки на телефоне")
    scan(before,
@@ -166,6 +170,7 @@ internal class AdaptiveNavigation(
   val choices = (named + visual).groupBy { key(it.label) }
   // Prefer an exact local destination even if a model is available. Do not select
   // a different button to work around an ambiguous destination.
+  val destination = this.destination
   if (destination != null) {
    if (destination == "Поиск" && before.edits.any { it.focused && it.hint.any(LocalScreenState::isSearchLabel) }) {
     finish("Поле поиска уже в фокусе. Ничего не нажимал."); return
@@ -178,13 +183,18 @@ internal class AdaptiveNavigation(
     return
    }
   }
+  if (destination != null && before.forward == 1 && pages < 4 && !service.guideOnly() && !startedInGuideMode) {
+   scrollToNext(before); return
+  }
   if (!allowPlanner) {
    finish("Кнопка «$destination» недоступна на этом экране. DeepSeek не вызывался."); return
   }
   val unique = choices.values.mapNotNull { it.singleOrNull() }
    .filter { it.label.length <= 40 }.take(8)
   if (unique.isEmpty()) { finish("Однозначных безопасных кнопок нет. Проверь экран."); return }
-  val prompt = ("Цель: $goal. На текущем экране видимы только разрешённые кнопки навигации: " +
+  val aim = destination ?: goal
+  val past = task?.history?.joinToString(" → ").orEmpty()
+  val prompt = ("Цель: $aim. Уже пройдено: $past. На текущем экране видимы только разрешённые кнопки навигации: " +
    unique.joinToString(" | ") { it.label } + ". Выбери одну следующую кнопку или уточни. Не сочиняй результат.").take(500)
   val prefs = service.getSharedPreferences("ai_proxy",Context.MODE_PRIVATE)
   val url = prefs.getString("url","").orEmpty()
@@ -284,7 +294,9 @@ internal class AdaptiveNavigation(
    reports += "${reports.size+1}. Переход по кнопке «$label» подтверждён"
    // This is the last action requested. Never plan another click after it,
    // even at the step limit or if the new screen has other allowed buttons.
-   if (destination != null && key(destination) == key(label)) {
+   val reached = task?.verified(if (key(label) == "поиск") "Поиск" else label) == true
+   seenPages.clear()
+   if (reached) {
     finish("Переход завершён. Больше ничего не нажимаю.")
    } else observe(after)
   }

@@ -126,7 +126,7 @@ jobs:
         with:
           name: AIPhoneAssistant-release-apk
           path: previous
-          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52208543424') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
+          run-id: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '52213473323') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '52149934809') || '48940667319' }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
@@ -150,7 +150,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Test launch after signed upgrade
         env:
-          EXPECTED_VERSION: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '0.13.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '0.11.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' && '0.10.0') || '0.9.17' }}
+          EXPECTED_VERSION: ${{ (github.ref == 'refs/heads/feature/ai-phone-assistant-navigation-goals' && '0.14.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-vision-recovery' && '0.11.0') || (github.ref == 'refs/heads/feature/ai-phone-assistant-skyphone' && '0.10.0') || '0.9.17' }}
         uses: reactivecircus/android-emulator-runner@0a638108440efd5c7f980e6ba145dbcdd8f32009 # v2.37.0
         with:
           api-level: 35

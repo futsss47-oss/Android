@@ -142,18 +142,18 @@ class MainActivity : Activity() {
    result.text = "Сначала закончи текущую задачу или диалог."; return
   }
   val goal = EditText(this).apply {
-   hint = "Открой фильтры товаров"
+   hint = "Меню → Каталог → Фильтры"
    maxLines = 3
    val typed = command.text.toString().trim()
-   if (ElementSearch.query(typed) != null || NavigationGoal.destinationForTask(typed) != null) setText(typed)
+   if (NavigationTask.parse(typed) != null) setText(typed)
   }
   AlertDialog.Builder(this).setTitle("Куда перейти?")
-   .setMessage("Для подсветки введи «Найди кнопку Мои документы». На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
+   .setMessage("Можно задать маршрут до пяти этапов, например «Меню → Каталог → Фильтры». Для подсветки в конце введи «Найди кнопку Мои документы». На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
    .setView(goal).setNegativeButton("Отмена", null)
    .setPositiveButton("Выбрать приложение") { _, _ ->
     val raw = goal.text.toString().trim()
-    if (raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw)) {
-     result.text = "Назови одну навигационную цель до 240 символов."; return@setPositiveButton
+    if (raw.length !in 3..240 || !ScreenCommand.isNavigationLabel(raw) || (NavigationTask.compound(raw) && NavigationTask.parse(raw) == null)) {
+     result.text = "Проверь все этапы маршрута. До пяти этапов и 240 символов."; return@setPositiveButton
     }
     val apps = actions.installedApps().filter {
      it.component.packageName != packageName && !DropdownCommand.blockedPackage(it.component.packageName)
@@ -163,8 +163,9 @@ class MainActivity : Activity() {
  }
 
  private fun confirmNavigation(service: PhoneAccessibilityService, app: PhoneActions.InstalledApp, raw: String) {
-  val search = ElementSearch.query(raw)
-  val destination = NavigationGoal.destinationForTask(raw)
+  val task = NavigationTask.parse(raw)
+  val search = task?.active?.find
+  val destination = task?.active?.button
   val vision = CheckBox(this).apply {
    text = "Искать значки и надписи на снимках окна (Android 14+). Снимки останутся на телефоне."
    isChecked = false
@@ -173,8 +174,8 @@ class MainActivity : Activity() {
   val details = if (search != null) "Ищу «$search» в приложении "+app.label+". До четырёх прокруток вниз. Только подсветка, без нажатий и передачи данных." else buildString {
    append("«$raw» в ${app.label}\n\n")
    if (service.guideOnly()) append("Включены подсказки. Помощник только выделит кнопку.\n\n")
-   if (destination != null) append("«Только на телефоне» ищет кнопку «$destination» на открывшемся экране без обращения к модели.\n\n")
-   append("«С DeepSeek» разрешает передать модели цель, название приложения и допустимые названия кнопок, если нужен промежуточный шаг. До пяти переходов в одном приложении, без отправки сообщений, ввода данных и покупок.")
+   if (destination != null) append("«Только на телефоне» выполняет маршрут по порядку без модели. До четырёх прокруток вниз за задачу.\n\n")
+   append("«С DeepSeek» разрешает передать модели текущую цель, пройденные кнопки, название приложения и допустимые названия кнопок, если нужен промежуточный шаг. До пяти переходов в одном приложении, без отправки сообщений, ввода данных и покупок.")
   }
   fun begin(allowPlanner: Boolean) {
    if (deviceBusy || aiBusy || listening || !actions.stillInstalled(app) ||
