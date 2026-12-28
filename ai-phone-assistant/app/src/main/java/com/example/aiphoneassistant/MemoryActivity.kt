@@ -20,6 +20,7 @@ class MemoryActivity : Activity() {
    setPadding(32, 32, 32, 32)
   }
   content.addView(TextView(this).apply { text = "Память помощника"; textSize = 24f })
+  val appLabels = actions.savedLabels()
   for (kind in MemoryKind.entries) {
    content.addView(TextView(this).apply { text = kind.title; textSize = 19f })
    if (kind == MemoryKind.APPS) content.addView(Button(this).apply {
@@ -28,7 +29,7 @@ class MemoryActivity : Activity() {
     setOnClickListener { checkAppName() }
    })
    for ((alias, value) in memory.entries(kind)) {
-    val label = if (kind == MemoryKind.APPS) actions.appLabel(value) else value
+    val label = if (kind == MemoryKind.APPS) appLabels[alias] ?: value else value
     content.addView(Button(this).apply {
      text = "$alias → $label"
      setOnClickListener {
@@ -54,7 +55,7 @@ class MemoryActivity : Activity() {
   AlertDialog.Builder(this).setTitle("Как ты называешь приложение?")
    .setView(input).setNegativeButton("Отмена", null).setPositiveButton("Проверить") { _, _ ->
     val name = input.text.toString().trim()
-    val apps = actions.installedApps()
+    val apps = actions.availableApps()
     val match = if (name.isBlank()) null else actions.lookupLaunch("Открой приложение $name", catalog = apps)
     val details = when {
      match == null -> "Введи только название приложения."
@@ -62,8 +63,16 @@ class MemoryActivity : Activity() {
      else -> (if (match.automatic) "Точное совпадение" else "Нужен выбор") + "\n\n" +
       match.matches.take(8).joinToString("\n\n") { "${it.label}\n${it.component.packageName}" }
     }
-    AlertDialog.Builder(this).setTitle("Ярлыков на телефоне — ${apps.size}")
-     .setMessage(details).setPositiveButton("Закрыть", null).show()
+    val info = AlertDialog.Builder(this).setTitle("Доступных ярлыков — ${apps.size}")
+     .setMessage(details).setPositiveButton("Закрыть", null)
+    if (match != null && !match.automatic) info.setNeutralButton("Выбрать ярлык") { _, _ ->
+     AppPicker.show(this, "Запомнить как «$name»", apps, match.matches) { app ->
+      val reason = actions.rememberApp(name, app)
+      Toast.makeText(this, reason ?: "Сохранено в памяти", Toast.LENGTH_LONG).show()
+      render()
+     }
+    }
+    info.show()
    }.show()
  }
 
@@ -97,14 +106,15 @@ class MemoryActivity : Activity() {
     val key = spokenKey(alias.text.toString())
     if (key.isEmpty()) { alias.error = "Введите название"; return@setOnClickListener }
     if (kind == MemoryKind.APPS) {
-     val apps = actions.installedApps()
-     if (apps.isEmpty()) { alias.error = "Не найдены приложения"; return@setOnClickListener }
-     AlertDialog.Builder(this).setTitle("Приложение")
-      .setItems(apps.map { "${it.label} · ${it.component.packageName}" }.toTypedArray()) { _, index ->
-       memory.save(kind, key, apps[index].component.flattenToString())
+     val apps = actions.availableApps()
+     val suggested = actions.lookupLaunch("Открой приложение $key", catalog = apps)?.matches.orEmpty()
+     AppPicker.show(this, "Ярлык для «$key»", apps, suggested) { app ->
+      val reason = actions.rememberApp(key, app, replace = oldAlias != null)
+      if (reason != null) alias.error = reason else {
        dialog.dismiss()
        render()
-      }.show()
+      }
+     }
     } else {
      val entry = value.text.toString().trim()
      if (entry.isEmpty()) { value.error = "Введите значение"; return@setOnClickListener }

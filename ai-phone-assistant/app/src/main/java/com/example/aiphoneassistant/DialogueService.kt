@@ -122,7 +122,8 @@ class DialogueService : Service() {
  private var utterance = 0
  private var waitingForSpeech: String? = null
  private var pendingText = ""
- private data class SpokenChoice(val query: String?, val apps: List<PhoneActions.InstalledApp>, val scope: VoiceTurnScope)
+ private data class SpokenChoice(val query: String?, val apps: List<PhoneActions.InstalledApp>, val scope: VoiceTurnScope,
+  val launchName: String? = null)
  private data class SpokenAddress(val plan: VoicePlan, val scope: VoiceTurnScope)
  private var mapChoice: SpokenChoice? = null
  private var appChoice: SpokenChoice? = null
@@ -405,6 +406,21 @@ class DialogueService : Service() {
   pendingPlan = null
   busy = true
   suspendStandby()
+  val askedMaps = mapChoice.also { mapChoice = null }
+  val askedApps = appChoice.also { appChoice = null }
+  if (spokenKey(text).removePrefix("пожалуйста ").startsWith("запомни это приложение")) {
+   vpn.cancel()
+   tripCity.clear()
+   screenButtons.clear()
+   deferredDraft.clear()
+   recentAddress = null
+   val name = VoiceFollowUp.appAlias(text)
+   val reply = if (name == null) "Скажи «Запомни это приложение как мой блокнот»."
+    else PhoneActions(this).rememberVisible(name, commandWindow)
+   lastPlanningStatus = "Название проверено на телефоне."
+   speak(reply, localOnly = true)
+   return
+  }
   CarMode.mediaKey(text)?.let { speak(CarMode.media(this,it),localOnly=true);return }
   if(CarMode.active(this) && ScreenCommand.key(text) in setOf("прочитай сообщения","прочитай входящие сообщения")){
    val messages=CarNotifications.take();speak(if(messages.isEmpty())"Нет новых доступных сообщений." else messages.joinToString(". "),localOnly=true);return
@@ -422,8 +438,6 @@ class DialogueService : Service() {
    return
   }
   val actions = PhoneActions(this)
-  val askedMaps = mapChoice.also { mapChoice = null }
-  val askedApps = appChoice.also { appChoice = null }
   val lastAddress = recentAddress.also { recentAddress = null }
   val interrupted = deferredDraft.take()
   val offeredButtons = screenButtons.take()
@@ -505,13 +519,32 @@ class DialogueService : Service() {
    }
    return
   }
-  val option = VoiceFollowUp.ordinal(text)
-  val pendingChoice = askedMaps ?: askedApps
+  val remember = VoiceFollowUp.rememberOption(text)
+  if (remember != null && askedApps?.launchName == null) {
+   vpn.cancel()
+   speak("Нет актуального списка приложений. Повтори команду открытия.", localOnly = true)
+   return
+  }
+  val option = remember ?: VoiceFollowUp.ordinal(text)
+  val pendingChoice = if (remember != null) askedApps else askedMaps ?: askedApps
   if (pendingChoice != null && (option != null || pendingChoice.apps.any { spokenKey(it.label) == spokenKey(text) })) {
    vpn.cancel()
    val named = pendingChoice.apps.singleOrNull { spokenKey(it.label) == spokenKey(text) }
    val selected = if (option == null) named else pendingChoice.apps.getOrNull(option)
    if (live(pendingChoice.scope) && selected != null && actions.stillInstalled(selected)) {
+    if (remember != null) {
+     val name = checkNotNull(pendingChoice.launchName)
+     val reason = actions.rememberApp(name, selected) { live(pendingChoice.scope) }
+     if (reason != null) {
+      speak(reason, localOnly = true)
+      return
+     }
+     lastPlanningStatus = "Запомнил «$name» для «${selected.label}»."
+    }
+    if (!live(pendingChoice.scope)) {
+     speak("Экран изменился, ничего не открываю.", localOnly = true)
+     return
+    }
     val plan = pendingChoice.query?.let { actions.mapSearchPlan(selected, it) }
      ?: VoicePlan("open_app", selected, "", "", "")
     propose(text, plan)
@@ -620,7 +653,7 @@ class DialogueService : Service() {
        speak("Для выбора голосом включи управление экраном или введи команду в помощнике.", localOnly = true)
        return
       }
-      appChoice = SpokenChoice(null, options, scope)
+      appChoice = SpokenChoice(null, options, scope, lookup.name)
       val labels = options.mapIndexed { index, app ->
        val source = when {
         options.count { spokenKey(it.label) == spokenKey(app.label) } == 1 -> ""
@@ -630,7 +663,7 @@ class DialogueService : Service() {
        }
        "${index + 1}. ${app.label}$source"
       }.joinToString(", ")
-      speak("Я услышал «${lookup.name}». $labels. Скажи номер или повтори команду.", localOnly = true)
+      speak("Я услышал «${lookup.name}». $labels. Скажи номер. Чтобы сохранить выбор, добавь «и запомни».", localOnly = true)
      }
     }
     return
@@ -839,7 +872,10 @@ class DialogueService : Service() {
     if (window?.packageName == expectedPackage)
      recentAddress = SpokenAddress(plan, VoiceTurnScope(window, SystemClock.uptimeMillis() + VoiceTurnScope.TTL))
    }
-   respond(text, message)
+   if (plan.action == "open_app") {
+    val name = if (VoiceFollowUp.rememberOption(text) != null) "Выбор сохранён. " else ""
+    speak(name + message, localOnly = true)
+   } else respond(text, message)
   }
   main.postDelayed(deadline, if (plan.action == "sequence") 15_000L else 12_000L)
   try {

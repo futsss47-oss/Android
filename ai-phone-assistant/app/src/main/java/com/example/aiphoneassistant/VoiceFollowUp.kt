@@ -29,6 +29,20 @@ internal object VoiceFollowUp {
   else -> null
  }
 
+ // The caller must still check a live app choice and the current foreground window.
+ fun rememberOption(raw: String): Int? {
+  val phrase = key(raw)
+  if ('?' in raw || !phrase.endsWith(" запомни")) return null
+  return ordinal(phrase.removeSuffix(" запомни").removeSuffix(" и"))
+ }
+
+ fun appAlias(raw: String): String? {
+  val phrase = key(raw)
+  val prefix = "запомни это приложение как "
+  if (!phrase.startsWith(prefix) || '?' in raw) return null
+  return phrase.removePrefix(prefix).takeIf { it.length in 1..100 }
+ }
+
  sealed interface AddressChange {
   data class House(val value: String) : AddressChange
   data object ToYandexGo : AddressChange

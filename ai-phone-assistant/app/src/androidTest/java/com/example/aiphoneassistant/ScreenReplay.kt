@@ -174,6 +174,48 @@ internal object ScreenReplay {
    check(actions.lookupLaunch("Открой $testAlias")?.matches == real.matches)
   } finally { aliasMemory.save(MemoryKind.APPS, testAlias, priorAlias) }
   report("app_lookup_installed")
+  fun verifyDirectory() {
+   // The package and both labels are generated in the test. No production alias can know them.
+   val suffix = SystemClock.elapsedRealtime().toString()
+   val newcomer = candidate("test.sputnik$suffix", "VegaTools $suffix").copy(appLabel = "Лабораторный журнал $suffix")
+   val list = storeApps + newcomer
+   val title = "Открой лабораторный журнал $suffix"
+   check(actions.lookupLaunch(title, catalog = storeApps)?.matches?.isEmpty() == true)
+   val byTitle = checkNotNull(actions.lookupLaunch(title, catalog = list))
+   check(byTitle.automatic && byTitle.matches.single() == newcomer)
+   val approximate = checkNotNull(actions.lookupLaunch("Открой Вега тулс $suffix", catalog = list))
+   check(!approximate.automatic && newcomer in approximate.matches)
+   val byPackage = checkNotNull(actions.lookupLaunch("Запусти sputnik$suffix", catalog = list))
+   check(!byPackage.automatic && newcomer in byPackage.matches)
+   check(actions.lookupLaunch("Открой неизвестный инструмент $suffix", catalog = list)?.matches?.isEmpty() == true)
+   report("app_dynamic_catalog")
+   launch("unique")
+   val screen = checkNotNull(PhoneAccessibilityService.instance?.foregroundWindow())
+   check(screen.packageName == fixture)
+   val nick = "мой стенд $suffix"
+   val current = real.matches.single()
+   try {
+    check(actions.rememberApp(nick, current) { false } != null)
+    check(actions.rememberApp("Озон", current) != null)
+    actions.rememberVisible(nick, screen.copy(windowId = screen.windowId + 1))
+    check(aliasMemory.get(MemoryKind.APPS, nick) == null)
+    val learned = actions.rememberVisible(nick, screen)
+    check(learned.startsWith("Запомнил")) { learned }
+    val reopened = PhoneActions(test.targetContext)
+    val resolved = checkNotNull(reopened.lookupLaunch("Открой $nick"))
+    check(resolved.automatic && resolved.matches.single().component == current.component)
+    check(reopened.appMatches(nick).single().component == current.component)
+    val chain = checkNotNull(reopened.localWorkflow("Открой $nick; нажми Поиск"))
+    check(chain.error == null && chain.apps[0]?.component == current.component)
+    check(reopened.voiceCatalog(null, "Открой $nick").apps.firstOrNull()?.component == current.component)
+    val stale = checkNotNull(reopened.lookupLaunch("Открой $nick", catalog = list + candidate("test.replacement", nick)))
+    check(!stale.automatic && stale.stale && stale.matches.isEmpty())
+    check(marker() == "unique:none")
+   } finally { aliasMemory.save(MemoryKind.APPS, nick, null) }
+   check(actions.lookupLaunch("Открой $nick")?.automatic == false)
+   report("app_learn_and_forget")
+  }
+  verifyDirectory()
   val settings = "com.android.settings"
   fun dispatch(response: String, command: String, changeScreen: Boolean): String {
    launch("unique")

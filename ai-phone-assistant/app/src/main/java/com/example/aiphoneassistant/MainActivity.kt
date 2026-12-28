@@ -116,6 +116,9 @@ class MainActivity : Activity() {
   addButton("Распознавание речи") { startActivity(Intent(this, RecognitionSettingsActivity::class.java)) }
   addButton("Русский голос") { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
   addButton("Память помощника") { startActivity(Intent(this, MemoryActivity::class.java)) }
+  root.addView(TextView(this).apply {
+   text = "Чтобы дать приложению своё имя, открой его и скажи в диалоге «Запомни это приложение как мой блокнот». Потом скажи «Открой мой блокнот»."
+  })
   addButton("Автомобильный режим") { startActivity(Intent(this, CarModeActivity::class.java)) }
   root.addView(TextView(this).apply{text="Для внешнего анализа одного снимка открой нужное приложение и скажи «Проанализируй экран через нейросеть». Сначала будет локальный просмотр и отдельное согласие."})
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
@@ -155,13 +158,7 @@ class MainActivity : Activity() {
     val apps = actions.installedApps().filter {
      it.component.packageName != packageName && !DropdownCommand.blockedPackage(it.component.packageName)
     }
-    val names = apps.groupingBy { it.label }.eachCount()
-    val choices = apps.map {
-     if (names[it.label] == 1) it.label else "${it.label} · ${it.component.flattenToShortString()}"
-    }
-    AlertDialog.Builder(this).setTitle("Выбери одно приложение")
-     .setItems(choices.toTypedArray()) { _, index -> confirmNavigation(service, apps[index], raw) }
-     .setNegativeButton("Отмена", null).show()
+    AppPicker.show(this, "Выбери одно приложение", apps) { app -> confirmNavigation(service, app, raw) }
    }.show()
  }
 
@@ -204,9 +201,9 @@ class MainActivity : Activity() {
    val raw=name.text.toString().trim()
    if(raw.length !in 1..100){result.text="Назови сценарий (до 100 символов).";return@setPositiveButton}
    val apps=actions.installedApps().filter{it.component.packageName!=packageName && !DropdownCommand.blockedPackage(it.component.packageName)}
-   AlertDialog.Builder(this).setTitle("Где записывать?").setItems(apps.map{it.label}.toTypedArray()){_,index->
-    if(!service.startRecording(raw,apps[index]))result.text="Не удалось начать запись. Проверь разрешения."
-   }.setNegativeButton("Отмена",null).show()
+   AppPicker.show(this, "Где записывать?", apps) { app ->
+    if (!actions.stillInstalled(app) || !service.startRecording(raw, app)) result.text = "Не удалось начать запись. Проверь разрешения."
+   }
   }.show()
  }
  private fun reviewRecording(){
@@ -597,22 +594,23 @@ class MainActivity : Activity() {
    is PhoneActions.SpecialAppLaunch.Message -> { result.text = special.text; return true }
   }
   val lookup = actions.lookupLaunch(text) ?: return false
-  when {
-   lookup.automatic -> open(lookup.matches.single())
-   lookup.matches.isEmpty() -> result.text = lookup.message
-   else -> {
-    result.text = "Выбери приложение для «${lookup.name}»."
-    AlertDialog.Builder(this).setTitle("Что открыть?")
-     .setItems(lookup.matches.map { "${it.label} · ${it.component.packageName}" }.toTypedArray()) { _, i ->
-      val app = lookup.matches[i]
-      AlertDialog.Builder(this).setTitle("Запомнить «${lookup.name}»?")
-       .setPositiveButton("Запомнить и открыть") { _, _ ->
-        if (actions.stillInstalled(app)) memory.save(MemoryKind.APPS, lookup.name, app.component.flattenToString())
-        open(app)
-       }.setNegativeButton("Только открыть") { _, _ -> open(app) }
-       .setNeutralButton("Отмена", null).show()
-     }.setNegativeButton("Отмена", null).show()
-   }
+  if (lookup.automatic) {
+   open(lookup.matches.single())
+   return true
+  }
+  if (lookup.matches.isEmpty() && PlannedShopIdentity.packageForName(lookup.name) != null) {
+   result.text = lookup.message
+   return true
+  }
+  result.text = if (lookup.matches.isEmpty()) "Выбери ярлык для «${lookup.name}»." else "Выбери подходящий ярлык."
+  AppPicker.show(this, "Что открыть для «${lookup.name}»?", actions.availableApps(), lookup.matches) { app ->
+   AlertDialog.Builder(this).setTitle(app.label)
+    .setMessage("Открывать это приложение по названию «${lookup.name}»?")
+    .setPositiveButton("Запомнить и открыть") { _, _ ->
+     val reason = actions.rememberApp(lookup.name, app, replace = lookup.stale)
+     if (reason == null) open(app) else result.text = reason
+    }.setNegativeButton("Только открыть") { _, _ -> open(app) }
+    .setNeutralButton("Отмена", null).show()
   }
   return true
  }
