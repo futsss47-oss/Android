@@ -25,6 +25,9 @@ internal class AdaptiveNavigation(
  private data class Target(val label: String, val named: LocalControl? = null, val visual: ScreenOcr.NavigationHit? = null)
  private val pkg = app.component.packageName
  private val destination = NavigationGoal.destinationForTask(goal)
+ private val search = ElementSearch.query(goal)
+ private var pages = 0
+ private val seenPages = mutableSetOf<List<SearchItem>>()
  private val startedInGuideMode = service.guideOnly()
  private val main = Handler(Looper.getMainLooper())
  private var live = true
@@ -48,7 +51,7 @@ internal class AdaptiveNavigation(
   if (!ScreenCommand.isNavigationLabel(goal) || goal.length !in 3..240) {
    finish("Цель требует ручного действия или уточнения."); return
   }
-  if (!allowPlanner && destination == null) {
+  if (!allowPlanner && destination == null && search == null) {
    finish("Для локального перехода назови одну кнопку навигации."); return
   }
   if (pkg == service.packageName || DropdownCommand.blockedPackage(pkg)) { finish("Это приложение не допускает автономную навигацию."); return }
@@ -82,6 +85,7 @@ internal class AdaptiveNavigation(
    finish("Экран изменился, содержит чувствительные элементы или недоступен. Действия остановлены."); return
   }
   if (!visited.add(before.fingerprint)) { finish("Экран уже встречался. Не повторяю переход."); return }
+  if (search != null) { findItem(before, search); return }
   if (allowLocalVision && Build.VERSION.SDK_INT >= 34) {
    progress("Проверяю кнопки на телефоне")
    scan(before,
@@ -92,6 +96,40 @@ internal class AdaptiveNavigation(
     changed = { recover(before) },
     success = { proof -> plan(before,proof) })
   } else plan(before,null)
+ }
+
+ private fun findItem(before: LocalScreenTree, query:String) {
+  val ranked = before.items.groupBy { ElementSearch.score(query,it.names,it.id) }
+  val best = ranked.keys.maxOrNull() ?: 0
+  if (best > 0) {
+   val hit = ranked[best]?.singleOrNull()
+   if (hit == null) { finish("Есть несколько совпадений. Выбери вручную."); return }
+   val fresh = LocalScreenState.capture(service)
+   if (fresh == null || !LocalScreenState.sameActionable(before,fresh) || fresh.items != before.items)
+    finish("Экран изменился, подсветка отменена.")
+   else if (service.highlightControl(hit.bounds)) finish("Выделил совпадение для «$query». Ничего не нажимал.")
+   else finish("Не удалось показать рамку.")
+   return
+  }
+  scrollToNext(before)
+ }
+
+ private fun scrollToNext(before:LocalScreenTree) {
+  if (startedInGuideMode || service.guideOnly()) { finish("В режиме подсказок не прокручиваю."); return }
+  if (pages >= 4 || before.forward != 1 || !seenPages.add(before.items)) {
+   finish("Поиск остановлен. Дальше нет однозначной прокрутки, список повторился или достигнут лимит."); return
+  }
+  val fresh = LocalScreenState.capture(service)
+  if (fresh == null || !LocalScreenState.sameActionable(before,fresh) || fresh.forward != 1) {
+   recover(before); return
+  }
+  pages++
+  progress("Поиск · прокрутка $pages из 4")
+  service.scrollVerified(true, before.stamp.window, ::current) { ok, _ ->
+   if (!current()) return@scrollVerified
+   if (!ok) { finish("Прокрутка не подтверждена. Не повторяю."); return@scrollVerified }
+   NavigationTransition.observe(service,main,before,::current,::finish, scrolling = true) { observe(it) }
+  }
  }
 
  private fun scan(before: LocalScreenTree, failed: () -> Unit, changed: () -> Unit,

@@ -11,10 +11,11 @@ internal data class LocalScreenStamp(val window: VoiceScreenWindow, val screenRe
 internal data class LocalNodeId(val windowId: Int, val source: Int, val unique: String?, val viewId: String?, val kind: String)
 internal data class LocalControl(val id: LocalNodeId, val path: String, val label: String, val bounds: Rect)
 internal data class LocalEditable(val id: LocalNodeId, val hint: List<String>, val bounds: Rect, val enabled: Boolean, val focused: Boolean)
+internal data class SearchItem(val names:List<String>, val id:String?, val bounds:Rect)
 internal data class LocalScreenTree(
  val stamp: LocalScreenStamp, val frame: Rect, val fingerprint: String, val labels: List<String>,
  val shownButtons: List<String>, val controls: List<LocalControl>, val edits: List<LocalEditable>,
- val privateText: Boolean, val adOrModal: Boolean, val actionSensitive: Boolean
+ val privateText: Boolean, val adOrModal: Boolean, val actionSensitive: Boolean, val items:List<SearchItem> = emptyList(), val forward:Int = 0
 )
 internal data class SearchTransition(
  val initial: LocalScreenTree, val existingFields: Set<LocalNodeId>
@@ -82,6 +83,8 @@ internal object LocalScreenState {
    val buttons = linkedSetOf<String>()
    val controls = mutableListOf<LocalControl>()
    val edits = mutableListOf<LocalEditable>()
+   val items = mutableListOf<SearchItem>()
+   var forward = 0
    var visited = 0
    var incomplete = false
    var privateText = false
@@ -109,9 +112,12 @@ internal object LocalScreenState {
     val identity = id(node)
     add("$path|$identity|$bounds|$available|$editable|" + names.joinToString("\u001f"))
     if (labels.size < 45) names.forEach { if (labels.size < 45) labels += it }
+    if (available && node.isScrollable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }) forward++
     val isClick = node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
     if (!editable && !node.isPassword && isClick && !bounds.isEmpty && frame.contains(bounds)) {
      if (buttons.size < 25) names.forEach { if (buttons.size < 25) buttons += it }
+     if (available && !node.isCheckable && names.all(ScreenCommand::isNavigationLabel))
+      items += SearchItem(names, node.viewIdResourceName, bounds)
      val allowed = names.firstOrNull { safeLabel(it, stamp.window.packageName) }
      if (allowed != null && names.all(ScreenCommand::isNavigationLabel) && available && !node.isCheckable)
       controls += LocalControl(identity, path, allowed, bounds)
@@ -131,7 +137,7 @@ internal object LocalScreenState {
    if (incomplete || frame.isEmpty || service.screenStamp() != stamp) return null
    LocalScreenTree(stamp, frame, hash.digest().joinToString("") { "%02x".format(it) }, labels.toList(),
     buttons.toList(), controls.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }, { it.path })), edits,
-    privateText, ads, sensitiveAction)
+    privateText, ads, sensitiveAction, items, forward)
   } finally { root.recycle() }
  }
 

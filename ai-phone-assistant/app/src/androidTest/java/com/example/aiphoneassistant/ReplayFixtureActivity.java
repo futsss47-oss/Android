@@ -228,6 +228,19 @@ public final class ReplayFixtureActivity extends Activity {
             case "search_late":
                 searchFixture();
                 break;
+            case "find_below":
+                android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+                LinearLayout column = new LinearLayout(this);
+                column.setOrientation(LinearLayout.VERTICAL);
+                for (int n=0; n<17; n++) {
+                    Button row = new Button(this);
+                    row.setText(n == 15 ? "Мои документы за месяц" : "Папка " + n);
+                    row.setOnClickListener(v -> report("bad_click"));
+                    column.addView(row, new LinearLayout.LayoutParams(-1, 58));
+                }
+                scroll.addView(column);
+                surface.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+                break;
             case "goal_route":
                 routeFixture();
                 break;

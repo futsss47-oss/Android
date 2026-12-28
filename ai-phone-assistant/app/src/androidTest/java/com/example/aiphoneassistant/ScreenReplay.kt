@@ -468,6 +468,7 @@ internal object ScreenReplay {
    var task: AdaptiveNavigation? = null
    val goal = when (mode) {
     "adaptive_replan" -> "Открой раздел сохранённого"
+    "find_below" -> "Найди кнопку Мои документы"
     "goal_route", "adaptive_ocr", "goal_missing" -> "Открой фильтры товаров"
     else -> "Открой поиск"
    }
@@ -512,6 +513,7 @@ internal object ScreenReplay {
    if (mode == "adaptive_uncertain") check(summary.contains("не подтвердил нажатие")) { summary }
    if (mode in setOf("adaptive_icon", "adaptive_ocr", "goal_direct", "goal_route"))
     check("Переход завершён" in summary) { summary }
+   if (mode == "find_below") check("Выделил" in summary) { summary }
    if (mode == "goal_missing") check("DeepSeek не вызывался" in summary) { summary }
    if (mode == "goal_ambiguous") check("Несколько кнопок" in summary) { summary }
    outcomes += mode
@@ -523,6 +525,7 @@ internal object ScreenReplay {
   verifyAdaptive("adaptive_ocr",true,"clicks=1",0)
   verifyAdaptive("adaptive_icon_duplicates",true,"none",0)
   verifyAdaptive("adaptive_icon_secure",true,"none",0)
+  verifyAdaptive("find_below",false,"none",0)
   verifyAdaptive("goal_direct",false,"clicks=1",0)
   verifyAdaptive("goal_route",false,"clicks=2",1)
   verifyAdaptive("goal_missing",false,"none",0)

@@ -145,10 +145,10 @@ class MainActivity : Activity() {
    hint = "Открой фильтры товаров"
    maxLines = 3
    val typed = command.text.toString().trim()
-   if (NavigationGoal.destinationForTask(typed) != null) setText(typed)
+   if (ElementSearch.query(typed) != null || NavigationGoal.destinationForTask(typed) != null) setText(typed)
   }
   AlertDialog.Builder(this).setTitle("Куда перейти?")
-   .setMessage("На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
+   .setMessage("Для подсветки введи «Найди кнопку Мои документы». На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
    .setView(goal).setNegativeButton("Отмена", null)
    .setPositiveButton("Выбрать приложение") { _, _ ->
     val raw = goal.text.toString().trim()
@@ -163,13 +163,14 @@ class MainActivity : Activity() {
  }
 
  private fun confirmNavigation(service: PhoneAccessibilityService, app: PhoneActions.InstalledApp, raw: String) {
+  val search = ElementSearch.query(raw)
   val destination = NavigationGoal.destinationForTask(raw)
   val vision = CheckBox(this).apply {
    text = "Искать значки и надписи на снимках окна (Android 14+). Снимки останутся на телефоне."
    isChecked = false
    isEnabled = Build.VERSION.SDK_INT >= 34
   }
-  val details = buildString {
+  val details = if (search != null) "Ищу «$search» в приложении "+app.label+". До четырёх прокруток вниз. Только подсветка, без нажатий и передачи данных." else buildString {
    append("«$raw» в ${app.label}\n\n")
    if (service.guideOnly()) append("Включены подсказки. Помощник только выделит кнопку.\n\n")
    if (destination != null) append("«Только на телефоне» ищет кнопку «$destination» на открывшемся экране без обращения к модели.\n\n")
@@ -183,7 +184,10 @@ class MainActivity : Activity() {
   }
   val dialog = AlertDialog.Builder(this).setTitle("Навигация").setMessage(details)
    .setView(vision).setNegativeButton("Отмена", null)
-  if (destination != null) {
+  if (search != null) {
+   vision.visibility = View.GONE
+   dialog.setPositiveButton("Найти на телефоне") { _, _ -> begin(false) }
+  } else if (destination != null) {
    dialog.setPositiveButton("Только на телефоне") { _, _ -> begin(false) }
    dialog.setNeutralButton("С DeepSeek") { _, _ -> begin(true) }
   } else dialog.setPositiveButton("С DeepSeek") { _, _ -> begin(true) }

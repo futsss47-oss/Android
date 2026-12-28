@@ -20,7 +20,7 @@ internal object NavigationTransition {
    before.edits.map { it.hint to it.bounds } != after.edits.map { it.hint to it.bounds })
 
  fun observe(service: PhoneAccessibilityService, handler: Handler, before: LocalScreenTree,
-  current: () -> Boolean, stopped: (String) -> Unit, confirmed: (LocalScreenTree) -> Unit) {
+  current: () -> Boolean, stopped: (String) -> Unit, scrolling:Boolean = false, confirmed: (LocalScreenTree) -> Unit) {
   val until = SystemClock.elapsedRealtime() + 4_000
   var previous: LocalScreenTree? = null
   handler.postDelayed(object : Runnable {
@@ -31,14 +31,14 @@ internal object NavigationTransition {
      stopped("После нажатия окно изменилось или недоступно. Дальше не перехожу.")
      return
     }
-    if (moved(before, after) && previous?.let { LocalScreenState.sameActionable(it, after) &&
-      it.controls == after.controls && it.edits == after.edits } == true) {
+    if ((if (scrolling) before.items != after.items else moved(before, after)) && previous?.let { LocalScreenState.sameActionable(it, after) &&
+      it.items == after.items && it.controls == after.controls && it.edits == after.edits } == true) {
      if (current()) confirmed(after)
      return
     }
     previous = after
     if (SystemClock.elapsedRealtime() >= until) {
-     stopped("Нажатие передано, но изменение экрана не подтвердилось. Не повторяю.")
+     stopped(if (scrolling) "Список не изменился. Останавливаюсь." else "Нажатие передано, но изменение экрана не подтвердилось. Не повторяю.")
      return
     }
     handler.postDelayed(this, 200)
