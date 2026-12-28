@@ -120,6 +120,7 @@ class MainActivity : Activity() {
    text = "Чтобы дать приложению своё имя, открой его и скажи в диалоге «Запомни это приложение как мой блокнот». Потом скажи «Открой мой блокнот»."
   })
   addButton("Автомобильный режим") { startActivity(Intent(this, CarModeActivity::class.java)) }
+  addButton("Анализ экрана") { startActivity(Intent(this, VisionReviewActivity::class.java)) }
   root.addView(TextView(this).apply{text="Для внешнего анализа одного снимка открой нужное приложение и скажи «Проанализируй экран через нейросеть». Сначала будет локальный просмотр и отдельное согласие."})
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
   addButton("Доступ к управлению экраном") {

@@ -428,7 +428,7 @@ class DialogueService : Service() {
   if(ScreenCommand.key(text) in setOf("проанализируй экран через нейросеть","анализ снимка через нейросеть","проанализируй снимок экрана")){
    val service=PhoneAccessibilityService.instance
    if(service==null)speak("Управление экраном недоступно.",localOnly=true)
-   else runDeviceCommand("Получаю локальный снимок…"){current,done->VisionCapture.request(service,current,done)}
+   else runDeviceCommand("Получаю локальный снимок…",localOnly=true){current,done->VisionCapture.request(service,commandScreen,current,done)}
    return
   }
   GestureCommand.parse(text)?.let { gesture ->

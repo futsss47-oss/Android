@@ -594,6 +594,9 @@ internal object ScreenReplay {
   check(missing.steps.isEmpty() && missing.error?.contains("Нет такого сценария") == true)
   report("missing_recipe_local")
   outcomes += "missing_recipe_local"
+  VisionReviewReplay.run(test,::launch)
+  report("vision_review_no_send")
+  outcomes += "vision_review_no_send"
   return outcomes.joinToString(", ")
  }
 }
