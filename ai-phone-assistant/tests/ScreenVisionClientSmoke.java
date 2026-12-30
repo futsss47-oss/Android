@@ -116,6 +116,10 @@ public final class ScreenVisionClientSmoke {
             refused(()->ScreenVisionClient.parse(wrap(report().put("cards",new JSONArray().put("x".repeat(351))).toString())),"структурированное");
             refused(()->ScreenVisionClient.parse(wrap("{}".repeat(2))),"структурированное");
             refused(()->ScreenVisionClient.parse("{\"x\":"+"[".repeat(17)+"0"+"]".repeat(17)+"}"),"структурированное");
+            ScreenVisionReport hint=ScreenVisionClient.parse(wrap(report()
+                .put("controls",new JSONArray().put("B2")).put("uncertainty",new JSONArray()).toString()));
+            yes(!hint.uncertain && hint.controls.equals(java.util.List.of("B2")), "bounded hint passed to planner");
+            yes(ScreenVisionClient.parse(wrap(report().toString())).uncertain,"uncertainty survives decoding");
             String fenced=ScreenVisionClient.parse(wrap("```json\n"+report()+"\n```")).render();
             yes(fenced.equals(result),"single wrapped JSON");
             ScreenVisionClient mid=new ScreenVisionClient();

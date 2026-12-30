@@ -1,0 +1,106 @@
+name: AI Phone Assistant 0.18 signed update
+on:
+  push:
+    branches: [feature/ai-phone-assistant-018]
+    paths: ['ai-phone-assistant/**', '.github/workflows/ai-phone-assistant-018.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Check Worker and release configuration
+        working-directory: ai-phone-assistant
+        run: |
+          for suite in tests/*.mjs; do node "$suite"; done
+          bash tests/screen-vision-client-smoke.sh
+      - name: Build signed universal and ARM64 updates
+        working-directory: ai-phone-assistant
+        env:
+          ASSISTANT_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          ASSISTANT_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_PASSWORD }}
+          ASSISTANT_KEY_ALIAS: overtime
+          ASSISTANT_KEY_PASSWORD: ${{ secrets.RELEASE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ASSISTANT_KEYSTORE_BASE64" || -z "$ASSISTANT_KEY_PASSWORD" ]]; then
+            echo "::error::Release signing is not configured"
+            exit 1
+          fi
+          umask 077
+          export ASSISTANT_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/assistant-keystore.XXXXXX")"
+          trap 'rm -f "$ASSISTANT_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ASSISTANT_KEYSTORE_BASE64" | tr -d ' \r\n' | base64 --decode > "$ASSISTANT_KEYSTORE_PATH"
+          unset ASSISTANT_KEYSTORE_BASE64
+          mkdir -p ../candidate ../mobile
+          gradle :app:assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../candidate/
+          gradle :app:assembleRelease -Parm64Only=true --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../mobile/AI-Phone-Assistant-0.18.0-build44-arm64.apk
+      - name: Verify release packages
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          for apk in candidate/*.apk mobile/*.apk; do
+            "$tools/apksigner" verify --print-certs "$apk"
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+            grep -F "package: name='com.example.aiphoneassistant' versionCode='44' versionName='0.18.0'" "$RUNNER_TEMP/badging"
+            grep '^native-code:' "$RUNNER_TEMP/badging"
+            sha256sum "$apk"
+          done
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIPhoneAssistant-release-apk
+          path: candidate/app-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIPhoneAssistant-44-arm64
+          path: mobile/*.apk
+          if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: AIPhoneAssistant-release-apk
+          path: previous
+          run-id: 52290987655
+          github-token: ${{ github.token }}
+      - name: Match both certificates against 0.17.1
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$(dirname "$signer")/aapt" dump badging previous/app-release.apk > "$RUNNER_TEMP/previous"
+          grep -F "package: name='com.example.aiphoneassistant' versionCode='40' versionName='0.17.1'" "$RUNNER_TEMP/previous"
+          for apk in previous/*.apk candidate/*.apk mobile/*.apk; do
+            "$signer" verify --print-certs "$apk" | grep 'certificate SHA-256 digest:' > "$apk.cert"
+            cat "$apk.cert"
+            cmp previous/app-release.apk.cert "$apk.cert"
+          done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Upgrade without uninstalling and restart
+        uses: reactivecircus/android-emulator-runner@0a638108440efd5c7f980e6ba145dbcdd8f32009
+        env:
+          EXPECTED_VERSION: '0.18.0'
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash ai-phone-assistant/tests/upgrade-launch.sh

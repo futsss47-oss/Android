@@ -21,7 +21,7 @@ data class AiAction(val action: String, val argument: String, val reply: String 
 
 internal data class DialogueTurn(val role: String, val content: String)
 
-internal class DialogueRequest {
+internal class DialogueRequest(val plannerSession:PlannerSession?=null) {
  private var cancelled = false
  private var connection: HttpURLConnection? = null
 
@@ -187,6 +187,8 @@ object DeepSeekClient {
   val uri = android.net.Uri.parse(base.trim())
   require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.encodedAuthority?.contains("@") != true && uri.query == null && uri.fragment == null) { "Нужен HTTPS-адрес сервера" }
   require(token.isNotBlank()) { "Введите токен доступа к серверу" }
+  val session=cancellation?.plannerSession
+  val requestId=session?.let { java.util.UUID.randomUUID().toString() }
   val url = URL(base.trim().trimEnd('/') + "/command")
   val connection = (url.openConnection() as HttpURLConnection).apply {
    requestMethod = "POST"
@@ -196,6 +198,11 @@ object DeepSeekClient {
    setRequestProperty("Content-Type","application/json; charset=utf-8")
    setRequestProperty("Authorization","Bearer $token")
    instanceFollowRedirects = false
+   useCaches = false
+   if(requestId!=null){
+    setRequestProperty("Cache-Control","no-store")
+    setRequestProperty("X-Plan-Request",requestId)
+   }
   }
   try {
    cancellation?.attach(connection)
@@ -235,6 +242,11 @@ object DeepSeekClient {
     503 -> "В Worker не настроены секреты (503)"
     else -> "Сервер ответил: $status"
     })
+   }
+   if(session!=null && requestId!=null)check(session.accept(requestId,
+    connection.getHeaderField("X-Plan-Request"),connection.getHeaderField("X-Plan-Revision"),
+    connection.getHeaderField("X-Plan-Version"))){
+    "Ответ устарел или версия планировщика изменилась. Переход отменён."
    }
    val response = connection.inputStream.bufferedReader().use { it.readText() }
    return JSONObject(response)

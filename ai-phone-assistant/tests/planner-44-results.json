@@ -1,0 +1,725 @@
+{
+ "version": "0.18.0 (44)",
+ "deployed": "0d03f6fc-346b-4db2-a115-a6bdfa270d65",
+ "scenarios": [
+  [
+   "электронные чеки",
+   [
+    [
+     "покупки",
+     "поддержка",
+     "новинки"
+    ],
+    [
+     "история заказов",
+     "избранное",
+     "бонусы"
+    ],
+    [
+     "электронные чеки",
+     "доставка",
+     "возвраты"
+    ]
+   ]
+  ],
+  [
+   "история просмотров",
+   [
+    [
+     "профиль",
+     "уведомления",
+     "корзина"
+    ],
+    [
+     "моя активность",
+     "помощь",
+     "баллы"
+    ],
+    [
+     "история просмотров",
+     "отзывы",
+     "комментарии"
+    ]
+   ]
+  ],
+  [
+   "размер шрифта",
+   [
+    [
+     "настройки",
+     "архив",
+     "библиотека"
+    ],
+    [
+     "внешний вид",
+     "язык",
+     "звук"
+    ],
+    [
+     "текст",
+     "фон",
+     "значки"
+    ],
+    [
+     "размер шрифта",
+     "выравнивание",
+     "отступы"
+    ]
+   ]
+  ],
+  [
+   "download quality",
+   [
+    [
+     "preferences",
+     "library",
+     "charts"
+    ],
+    [
+     "media",
+     "language",
+     "notifications"
+    ],
+    [
+     "offline",
+     "playback",
+     "streaming"
+    ],
+    [
+     "downloads",
+     "cache",
+     "storage"
+    ],
+    [
+     "download quality",
+     "folder",
+     "schedule"
+    ]
+   ]
+  ]
+ ],
+ "runs": [
+  {
+   "run": "92ebbc56-e23f-43e4-92c2-4f60ffb2b1b4",
+   "shift": 0,
+   "version": "6aa33741-28d7-418f-9cf2-1b6e82a6c374",
+   "results": [
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "5b40ff12-1913-4b64-b79c-c2cc7d040a19",
+   "shift": 1,
+   "version": "6aa33741-28d7-418f-9cf2-1b6e82a6c374",
+   "results": [
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B2"
+     ],
+     "stop": "wrong"
+    }
+   ]
+  },
+  {
+   "run": "92a112e1-845f-48ef-995d-4b45c9794003",
+   "shift": 2,
+   "version": "6aa33741-28d7-418f-9cf2-1b6e82a6c374",
+   "results": [
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B1"
+     ],
+     "stop": "wrong"
+    }
+   ]
+  },
+  {
+   "run": "416d5c2d-3876-4795-aded-ec9c8441adaa",
+   "shift": 1,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "06b5454f-8a51-4dc2-a7fb-590a1699d4ff",
+   "shift": 2,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "bbdbf5e9-161f-48de-82e3-5934144664d1",
+   "shift": 0,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "faf336b4-8ae8-4c59-8be9-3c9e87dc27ee",
+   "shift": 1,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "f22c9ce4-e930-446f-8980-7122684f9ee1",
+   "shift": 2,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "3a0f6ad8-284a-4205-ad8a-e37c1c8598b2",
+   "shift": 0,
+   "version": "e3ba4611-50c7-42ff-9220-3c9855d8fe41",
+   "results": [
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2"
+     ],
+     "stop": "wrong"
+    }
+   ]
+  },
+  {
+   "run": "54a97745-51e8-424c-be62-58fe01d4d0da",
+   "shift": 0,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "3cd59845-b629-45fd-bf52-9637989d3e54",
+   "shift": 1,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "e4c7e973-87c9-41d5-a2aa-dda38e65be89",
+   "shift": 2,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "6be53efa-5ad4-4337-bdf2-4b0731f7e317",
+   "shift": 0,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B1",
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "bda3ecc6-13cb-454b-b7cf-9d46e2a3a36d",
+   "shift": 1,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B3",
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    }
+   ]
+  },
+  {
+   "run": "ed4bbcce-4ba8-46dc-ba15-22919581e121",
+   "shift": 2,
+   "version": "38d8f7d2-d1d8-4fc9-9584-2325cd510bec",
+   "results": [
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2"
+     ],
+     "stop": "complete"
+    },
+    {
+     "trace": [
+      "B2",
+      "B1",
+      "B3",
+      "B2",
+      "B1"
+     ],
+     "stop": "complete"
+    }
+   ]
+  }
+ ]
+}

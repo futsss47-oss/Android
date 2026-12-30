@@ -9,13 +9,13 @@ import java.security.MessageDigest
 /** Local-only windows, node identity and semantics. None of these types has a network representation. */
 internal data class LocalScreenStamp(val window: VoiceScreenWindow, val screenRevision: Long, val appRevision: Long)
 internal data class LocalNodeId(val windowId: Int, val source: Int, val unique: String?, val viewId: String?, val kind: String)
-internal data class LocalControl(val id: LocalNodeId, val path: String, val label: String, val bounds: Rect)
+internal data class LocalControl(val id: LocalNodeId, val path: String, val label: String, val bounds: Rect, val navigation:Boolean=false)
 internal data class LocalEditable(val id: LocalNodeId, val hint: List<String>, val bounds: Rect, val enabled: Boolean, val focused: Boolean)
 internal data class SearchItem(val names:List<String>, val id:String?, val bounds:Rect)
 internal data class LocalScreenTree(
  val stamp: LocalScreenStamp, val frame: Rect, val fingerprint: String, val labels: List<String>,
  val shownButtons: List<String>, val controls: List<LocalControl>, val edits: List<LocalEditable>,
- val privateText: Boolean, val adOrModal: Boolean, val actionSensitive: Boolean, val items:List<SearchItem> = emptyList(), val forward:Int = 0
+ val privateText: Boolean, val adOrModal: Boolean, val actionSensitive: Boolean, val items:List<SearchItem> = emptyList(), val forward:Int = 0, val agentControls:List<LocalControl> = emptyList(), val headings:List<String> = emptyList()
 )
 internal data class SearchTransition(
  val initial: LocalScreenTree, val existingFields: Set<LocalNodeId>
@@ -33,7 +33,7 @@ internal data class SearchTransition(
 internal object LocalScreenState {
  private val readableNavigation = setOf("поиск", "искать", "лупа", "search", "настройки", "settings",
   "фильтр", "фильтры", "filters", "сортировка", "sort", "каталог", "catalog", "меню", "menu")
- private val searchLabels = setOf("поиск", "поиск товаров", "строка поиска", "поле поиска", "поисковая строка", "искать", "лупа", "search", "search products", "search field")
+ private val searchLabels = setOf("поиск", "поиск товаров", "строка поиска", "поле поиска", "поисковая строка", "искать", "лупа", "search", "search products", "search field", "search here", "search box", "найти", "введите запрос", "поиск по сайту")
  private val privateLabels = Regex("""(?:^| )(?:код подтверждения|одноразовый код|pin код|пароль|password|passcode|one time code|verification code|cvv|cvc)(?: |$)""")
  private val adLabels = Regex("""(?:^| )(?:реклама|закрыть рекламу|пропустить рекламу|закрыть предложение|спецпредложение|промо|рекламный материал|спонсорский материал|спонсировано|закрыть баннер|advertisement|sponsored|promoted|skip ad|close ad)(?: |$)""")
  private val adView = Regex("""(?:^|[_.:/])(?:ad|ads|promo|interstitial|advertisement)(?:[_.:/]|$)""")
@@ -82,6 +82,8 @@ internal object LocalScreenState {
    val labels = linkedSetOf<String>()
    val buttons = linkedSetOf<String>()
    val controls = mutableListOf<LocalControl>()
+   val agentControls = mutableListOf<LocalControl>()
+   val headings = linkedSetOf<String>()
    val edits = mutableListOf<LocalEditable>()
    val items = mutableListOf<SearchItem>()
    var forward = 0
@@ -111,6 +113,7 @@ internal object LocalScreenState {
     if (semantics.any(DropdownCommand::blockingText)) sensitiveAction = true
     val identity = id(node)
     add("$path|$identity|$bounds|$available|$editable|" + names.joinToString("\u001f"))
+    if(!editable && (node.isSelected || (Build.VERSION.SDK_INT>=28 && node.isHeading))) headings.addAll(names)
     if (labels.size < 45) names.forEach { if (labels.size < 45) labels += it }
     if (available && node.isScrollable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }) forward++
     val isClick = node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
@@ -118,6 +121,11 @@ internal object LocalScreenState {
      if (buttons.size < 25) names.forEach { if (buttons.size < 25) buttons += it }
      if (available && !node.isCheckable && names.all(ScreenCommand::isNavigationLabel))
       items += SearchItem(names, node.viewIdResourceName, bounds)
+     if(available && !node.isCheckable && !node.isSelected){
+      agentCaption(node)?.let { caption ->
+       agentControls+=LocalControl(identity,path,caption,bounds,navigationNode(node))
+      }
+     }
      val allowed = names.firstOrNull { safeLabel(it, stamp.window.packageName) }
      if (allowed != null && names.all(ScreenCommand::isNavigationLabel) && available && !node.isCheckable)
       controls += LocalControl(identity, path, allowed, bounds)
@@ -137,17 +145,46 @@ internal object LocalScreenState {
    if (incomplete || frame.isEmpty || service.screenStamp() != stamp) return null
    LocalScreenTree(stamp, frame, hash.digest().joinToString("") { "%02x".format(it) }, labels.toList(),
     buttons.toList(), controls.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }, { it.path })), edits,
-    privateText, ads, sensitiveAction, items, forward)
+    privateText, ads, sensitiveAction, items, forward, agentControls, headings.toList())
   } finally { root.recycle() }
  }
 
  fun clickNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): Boolean =
   dispatchNamed(service, proof, chosen) == NavigationDispatch.DISPATCHED
 
- fun dispatchNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl): NavigationDispatch {
+ // A Compose row may expose the action on the parent and its label on a child.
+ // Never inherit a nested action, secret, editable value or competing label.
+ private fun agentCaption(root:AccessibilityNodeInfo):String? {
+  val labels=linkedSetOf<String>()
+  var remaining=24
+  fun collect(node:AccessibilityNodeInfo,depth:Int):Boolean {
+   if(!node.isVisibleToUser) return true
+   if(depth>4 || --remaining<0 || node.childCount>remaining || node.isEditable || node.isPassword ||
+     node.isCheckable || (depth>0 && node.isClickable) || node.packageName!=root.packageName ||
+     node.windowId!=root.windowId) return false
+   val texts=readLabels(node)
+   if(texts.any { !ControlText.safe(it) }) return false
+   labels.addAll(texts)
+   for(i in 0 until node.childCount){
+    val child=node.getChild(i) ?: return false
+    try { if(!collect(child,depth+1)) return false } finally {child.recycle()}
+   }
+   return true
+  }
+  if(!collect(root,0) || labels.map(ControlText::key).distinct().size!=1) return null
+  return labels.first()
+ }
+ private fun navigationNode(node:AccessibilityNodeInfo):Boolean {
+  val kind=node.className?.toString()?.substringAfterLast('.').orEmpty()
+  val resource=node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+  return kind.endsWith("Tab") || kind.contains("MenuItem") ||
+   Regex("""(?:^|_)(?:tab|navigation|nav|menu|drawer)(?:_|$)""",RegexOption.IGNORE_CASE).containsMatchIn(resource)
+ }
+
+ fun dispatchNamed(service: PhoneAccessibilityService, proof: LocalScreenTree, chosen: LocalControl, agent:Boolean=false): NavigationDispatch {
   val refused = NavigationDispatch.NOT_DISPATCHED
   val latest = capture(service) ?: return refused
-  if (!sameActionable(proof, latest) || chosen !in latest.controls) return refused
+  if (!sameActionable(proof, latest) || chosen !in (if(agent) latest.agentControls else latest.controls)) return refused
   val parts = chosen.path.split(".").drop(1).map { it.toIntOrNull() ?: return refused }
   var node = service.rootInActiveWindow ?: return refused
   try {
@@ -158,7 +195,11 @@ internal object LocalScreenState {
    }
    if (!node.refresh() || service.screenStamp() != proof.stamp || id(node) != chosen.id || nodeBounds(node) != chosen.bounds ||
     !node.isEnabled || node.isEditable || node.isPassword || node.isCheckable || !node.isVisibleToUser ||
-    !node.isClickable || !readLabels(node).any { it == chosen.label && safeLabel(it, proof.stamp.window.packageName) }) return refused
+    !node.isClickable) return refused
+   val labels=readLabels(node)
+   if(agent){
+    if(node.isSelected || agentCaption(node)!=chosen.label || chosen.navigation!=navigationNode(node)) return refused
+   }else if(!labels.any { it == chosen.label && safeLabel(it, proof.stamp.window.packageName) }) return refused
    return dispatchClick(node)
   } finally { node.recycle() }
  }

@@ -25,6 +25,9 @@ internal class LearnedRouteStore(context: Context) {
   if (packageVersion > 0 && installedVersion(packageName) == packageVersion) ledger.list(packageName,packageVersion)
   else emptyList()
 
+ fun learnVerified(pkg:String,version:Long,steps:List<String>):LearnedRoute? =
+  if(installedVersion(pkg)==version) ledger.learnVerified(pkg,version,steps) else null
+
  fun saveConfirmed(packageName: String, packageVersion: Long, confirmedSteps: List<String>,
   goalReached: Boolean, userApproved: Boolean): LearnedRoute? =
   if (goalReached && userApproved && installedVersion(packageName) == packageVersion)

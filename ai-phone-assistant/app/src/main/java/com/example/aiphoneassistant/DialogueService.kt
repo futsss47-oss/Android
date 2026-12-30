@@ -128,6 +128,7 @@ class DialogueService : Service() {
 
  private fun abandonWork() {
   actionGeneration++
+  PhoneAccessibilityService.instance?.cancelNavigation()
   refinementInFlight = false
   cancelRequest()
   PhoneAccessibilityService.instance?.cancelClick()
@@ -583,7 +584,7 @@ class DialogueService : Service() {
   if(ScreenCommand.key(text) in setOf("проанализируй экран через нейросеть","анализ снимка через нейросеть","проанализируй снимок экрана")){
    val service=PhoneAccessibilityService.instance
    if(service==null)speak("Управление экраном недоступно.",localOnly=true)
-   else runDeviceCommand("Получаю локальный снимок…",localOnly=true){current,done->VisionCapture.request(service,commandScreen,current,done)}
+   else runDeviceCommand("Получаю локальный снимок…",localOnly=true){current,done->VisionCapture.request(service,commandScreen,current,done=done)}
    return
   }
   GestureCommand.parse(text)?.let { gesture ->
@@ -777,6 +778,21 @@ class DialogueService : Service() {
     AssistantMemory(this).save(MemoryKind.WORKFLOWS,name,recipe)
     speak("Сценарий «$name» сохранён на телефоне. Скажи «Выполни сценарий $name».",localOnly=true)
    } else speak("Не сохранил: нужен явно названный безопасный сценарий.",localOnly=true)
+   return
+  }
+  val searchGoal=AgentGoal.parse(resolved ?: text)
+  if(searchGoal!=null && actions.useAgent(resolved ?: text,searchGoal) && !changedTurn){
+   val match=actions.agentLookup(searchGoal)
+   val service=PhoneAccessibilityService.instance
+   if(!match.automatic || service==null){
+    val options=match.matches.take(3).joinToString(", "){it.label}
+    speak(if(service==null) "Включи службу специальных возможностей." else
+     "Уточни название приложения. "+options,localOnly=true)
+    return
+   }
+   runDeviceCommand("Проверяю экран…",timeoutMs=185_000L,localOnly=true){ current,done ->
+    service.startSearch(match.matches.single(),searchGoal,current,getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("dynamic_planner",false),done)
+   }
    return
   }
   actions.localWorkflow(resolved ?: text)?.let { workflow ->
@@ -1181,6 +1197,7 @@ class DialogueService : Service() {
    vpn.cancel()
   }
   active = false
+  PhoneAccessibilityService.instance?.cancelNavigation()
   turns.clear(); turn = null; partialBarge = false; overlapConfirmation = null; sentDeviceAction = false; changedTurn = false
   VisionCapture.clear()
   PhoneAccessibilityService.instance?.updateAssistantOverlay("",false)

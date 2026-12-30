@@ -20,7 +20,10 @@ class PhoneAccessibilityService : AccessibilityService() {
  internal fun startAdaptive(app:PhoneActions.InstalledApp,goal:String,allowLocalVision:Boolean,allowPlanner:Boolean,learnedRoute:LearnedRoute?=null):Boolean{
   if(instance !== this || navigationBusy() || DialogueService.instance!=null || app.component.packageName == packageName)return false
   if(!assistantOverlay.recordStatus("Навигация · ${app.label}",{adaptive?.cancel()},{adaptive?.cancel()},task=true))return false
-  val offer = if(learnedRoute == null) LearnedRouteIntegration.beginLesson(this,app.component.packageName)
+  val parsed=NavigationTask.parse(goal)
+  val dynamic=if((allowPlanner || parsed==null) && learnedRoute==null && !guideOnly() && parsed?.active?.find==null &&
+   (parsed==null || parsed.steps.size==1)) AgentGoal.navigation(app.label,parsed?.active?.button ?: goal) else null
+  val offer = if(learnedRoute == null && dynamic==null) LearnedRouteIntegration.beginLesson(this,app.component.packageName)
    else { LearnedRouteIntegration.invalidate(); null }
   val task=AdaptiveNavigation(this,app,goal,allowLocalVision,
    {status->assistantOverlay.recordStatus(status,{adaptive?.cancel()},{adaptive?.cancel()},task=true)},
@@ -29,13 +32,37 @@ class PhoneAccessibilityService : AccessibilityService() {
     MainActivity.adaptiveSummary=summary + if (LearnedRouteIntegration.review(this) != null)
      "\nВ течение пяти минут можно сохранить маршрут: «Изученные маршруты»." else ""
     android.widget.Toast.makeText(this,summary.take(180),android.widget.Toast.LENGTH_LONG).show()
-   },allowPlanner = allowPlanner,onGoalReached = offer,learnedRoute = learnedRoute)
+   },allowPlanner = allowPlanner,onGoalReached = offer,learnedRoute = learnedRoute,agentGoal=dynamic)
   adaptive=task;task.start();return true
+ }
+ internal fun startSearch(app:PhoneActions.InstalledApp,goal:AgentGoal,current:()->Boolean,allowPlanner:Boolean=false,done:(String)->Unit) {
+  if(!current() || instance!==this || navigationBusy() || guideOnly() || !PhoneActions(this).stillInstalled(app)){
+   done("Проверь приложение, режим подсказок и текущую задачу.");return
+  }
+  fun status(text:String)=assistantOverlay.recordStatus(text,{adaptive?.cancel()},{adaptive?.cancel()},task=true)
+  if(!status("Задача · "+app.label)){done("Недоступна кнопка остановки.");return}
+  val session=AdaptiveNavigation(this,app,goal.destination,true,{status(it)},{
+   adaptive=null
+   assistantOverlay.hideRecording()
+   if(current()) done(it)
+  },allowPlanner,agentGoal=goal,ownerCurrent=current)
+  adaptive=session
+  session.start()
+ }
+ internal fun cancelNavigation(){adaptive?.cancel()}
+ internal fun verifyTransition(label:String,open:()->Unit,cancel:()->Unit):Boolean{
+  assistantOverlay.hideRecording()
+  return assistantOverlay.recordStatus("Проверь действие «"+label.take(48)+"»",open,cancel,verify=true)
+ }
+ internal fun hideReviewOffer(){assistantOverlay.hideRecording()}
+ internal fun offerVision(open:()->Unit,cancel:()->Unit):Boolean{
+  assistantOverlay.hideRecording()
+  return assistantOverlay.recordStatus("Локально элемент не найден. Подготовить снимок для проверки перед отправкой?",open,cancel,review=true)
  }
  private var recorder:WorkflowRecorder?=null
  private val recordDeadline=Runnable{finishRecording(true)}
  internal fun startRecording(name:String,app:PhoneActions.InstalledApp):Boolean {
-  if(recorder!=null || adaptive!=null || DialogueService.instance!=null || DropdownCommand.blockedPackage(app.component.packageName) ||
+  if(navigationBusy() || DialogueService.instance!=null || DropdownCommand.blockedPackage(app.component.packageName) ||
    app.component.packageName==packageName)return false
   val next=WorkflowRecorder(name,app)
   recorder=next

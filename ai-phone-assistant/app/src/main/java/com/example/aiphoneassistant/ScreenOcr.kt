@@ -118,9 +118,9 @@ internal object ScreenOcr {
 
  data class NavigationHit(val label: String, val bounds: Rect, val wide: Boolean)
 
- /** Only fixed labels leave this parser; raw OCR, pixels and geometry stay on this device. */
+ /** Legacy navigation uses fixed names. The agent can match local multi-word captions. */
  fun navigationHits(context: Context, image: Bitmap, icons: VisibleScreen.Snapshot,
-  textButtons: VisibleScreen.Snapshot): List<NavigationHit>? {
+  textButtons: VisibleScreen.Snapshot,dynamic:Boolean=false): List<NavigationHit>? {
   if (icons.bounds != textButtons.bounds || image.width != icons.bounds.width() ||
    image.height != icons.bounds.height()) return null
   val words = recognizeWords(context,image,icons.bounds.left,icons.bounds.top,failClosed = true)
@@ -138,6 +138,12 @@ internal object ScreenOcr {
    if (textButtons.buttons.count { it == rect } != 1) return@mapNotNull null
    val box = TaxiOcrGeometry.Box(rect.left,rect.top,rect.right,rect.bottom)
    val inside = words.filter { box.overlaps(it.box) }
+   if(dynamic) {
+    if(inside.size !in 1..8 || !inside.all { box.contains(it.box) && it.confidence.isFinite() && it.confidence>=86f })
+     return@mapNotNull null
+    val caption=inside.joinToString(" "){it.value}
+    return@mapNotNull if(ControlText.safe(caption)) NavigationHit(caption,rect,true) else null
+   }
    val word = inside.singleOrNull()?.takeIf {
     box.contains(it.box) && it.confidence.isFinite() && it.confidence >= 86f
    } ?: return@mapNotNull null

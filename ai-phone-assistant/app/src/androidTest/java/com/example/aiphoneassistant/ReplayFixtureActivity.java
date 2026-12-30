@@ -215,6 +215,26 @@ public final class ReplayFixtureActivity extends Activity {
         result = new TextView(this);
         surface.addView(result);
         switch (mode) {
+            case "dynamic_section": {
+                String title = "Nebula " + Long.toString(System.nanoTime(), 36).replaceAll("[0-9]", "x");
+                LinearLayout entry = new LinearLayout(this);
+                entry.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                TextView nested = new TextView(this);
+                nested.setText(title);
+                nested.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                entry.addView(nested);
+                entry.setOnClickListener(v -> {
+                    surface.removeView(entry);
+                    TextView heading = new TextView(this);
+                    heading.setText(title);
+                    if (android.os.Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+                    surface.addView(heading);
+                    report("opened");
+                });
+                surface.addView(entry);
+                button("Удалить", "wrong_action");
+                break;
+            }
             case "unique":
             case "wrong":
                 button("Поиск", "primary");

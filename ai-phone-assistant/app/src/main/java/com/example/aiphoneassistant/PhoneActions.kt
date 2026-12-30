@@ -628,6 +628,30 @@ class PhoneActions(private val context: Context) {
   startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.component))
  }
 
+ internal fun useAgent(raw:String,goal:AgentGoal):Boolean {
+  val shopping=CommandExpectations.shopSearch(raw) ?: return true
+  val parsed=ShopGoal.parse(shopping.query) ?: return false
+  return parsed.maxPrice==null && parsed.minRating==null && parsed.query==goal.query &&
+   PlannedShopIdentity.packageForName(goal.app)!=null
+ }
+ internal fun agentLookup(goal:AgentGoal):LaunchLookup {
+  val apps=availableApps()
+  val match=directory(apps).resolve(goal.app)
+  if(match.automatic || match.stale || match.matches.isNotEmpty()) return match
+  // Android categories can suggest a purpose, never authorize opening an arbitrary package.
+  val category=when(ScreenCommand.key(goal.app)){
+   "музыке","музыкальном приложении","music","аудиоплеере" -> android.content.pm.ApplicationInfo.CATEGORY_AUDIO
+   "видеоплеере","видео","video" -> android.content.pm.ApplicationInfo.CATEGORY_VIDEO
+   "галерее","фото","gallery" -> android.content.pm.ApplicationInfo.CATEGORY_IMAGE
+   "новостях","news" -> android.content.pm.ApplicationInfo.CATEGORY_NEWS
+   "играх","games" -> android.content.pm.ApplicationInfo.CATEGORY_GAME
+   "соцсети","социальной сети" -> android.content.pm.ApplicationInfo.CATEGORY_SOCIAL
+   else -> return match
+  }
+  return match.copy(matches=apps.filter { app ->
+   runCatching { packageManager.getApplicationInfo(app.component.packageName,0).category==category }.getOrDefault(false)
+  },automatic=false)
+ }
  internal fun appMatches(name: String) = directory(availableApps()).exact(name)
 
  internal data class LaunchLookup(val name: String, val matches: List<InstalledApp>, val automatic: Boolean,

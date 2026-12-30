@@ -58,7 +58,7 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
   }
   text?.text=message.lineSequence().firstOrNull().orEmpty().take(100)
  }
- fun recordStatus(label:String,onFinish:()->Unit,onCancel:()->Unit,task:Boolean=false):Boolean{
+ fun recordStatus(label:String,onFinish:()->Unit,onCancel:()->Unit,task:Boolean=false,review:Boolean=false,verify:Boolean=false):Boolean{
   val manager=wm?:return false
   if(recordingPanel==null){
    val body=LinearLayout(service).apply{
@@ -71,7 +71,9 @@ internal class AssistantOverlay(private val service: PhoneAccessibilityService) 
    fun action(label:String,callback:()->Unit){row.addView(Button(service).apply{
     text=label;textSize=12f;isAllCaps=false;minHeight=0;setOnClickListener{callback()}
    },LinearLayout.LayoutParams(0,dp(40),1f))}
-   if(task)action("Остановить",onCancel)
+   if(verify){action("Нажать",onFinish);action("Отмена",onCancel)}
+   else if(review){action("Просмотр",onFinish);action("Отмена",onCancel)}
+   else if(task)action("Остановить",onCancel)
    else {action("Завершить",onFinish);action("Отмена",onCancel)}
    body.addView(row)
    val params=WindowManager.LayoutParams(dp(220),WindowManager.LayoutParams.WRAP_CONTENT,

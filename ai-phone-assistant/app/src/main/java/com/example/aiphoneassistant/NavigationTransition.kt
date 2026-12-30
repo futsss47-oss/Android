@@ -20,18 +20,21 @@ internal object NavigationTransition {
    before.edits.map { it.hint to it.bounds } != after.edits.map { it.hint to it.bounds })
 
  fun observe(service: PhoneAccessibilityService, handler: Handler, before: LocalScreenTree,
-  current: () -> Boolean, stopped: (String) -> Unit, scrolling:Boolean = false, confirmed: (LocalScreenTree) -> Unit) {
+  current: () -> Boolean, stopped: (String) -> Unit, scrolling:Boolean = false, withinApp:Boolean=false, confirmed: (LocalScreenTree) -> Unit) {
   val until = SystemClock.elapsedRealtime() + 4_000
   var previous: LocalScreenTree? = null
   handler.postDelayed(object : Runnable {
    override fun run() {
     if (!current()) return
     val after = LocalScreenState.capture(service)
-    if (after == null || !sameWindow(before, after)) {
+    val newActivity=withinApp && !scrolling && after!=null && safe(after,before.stamp.window.packageName) &&
+     after.stamp.window!=before.stamp.window && after.stamp.appRevision==before.stamp.appRevision &&
+     after.frame==before.frame
+    if (after == null || (!sameWindow(before, after) && !newActivity)) {
      stopped("После нажатия окно изменилось или недоступно. Дальше не перехожу.")
      return
     }
-    if ((if (scrolling) before.items != after.items else moved(before, after)) && previous?.let { LocalScreenState.sameActionable(it, after) &&
+    if ((if (scrolling) before.items != after.items else moved(before, after) || (withinApp && before.agentControls!=after.agentControls)) && previous?.let { LocalScreenState.sameActionable(it, after) &&
       it.items == after.items && it.controls == after.controls && it.edits == after.edits } == true) {
      if (current()) confirmed(after)
      return

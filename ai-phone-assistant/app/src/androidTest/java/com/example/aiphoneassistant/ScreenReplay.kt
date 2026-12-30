@@ -524,6 +524,22 @@ internal object ScreenReplay {
    outcomes += mode
    report(mode)
   }
+  launch("dynamic_section")
+  val dynamicDone=CountDownLatch(1)
+  var dynamicSummary=""
+  test.runOnMainSync {
+   val service=checkNotNull(PhoneAccessibilityService.instance)
+   val tree=checkNotNull(LocalScreenState.capture(service))
+   check(tree.agentControls.none { it.label=="Удалить" })
+   val caption=tree.agentControls.single { it.label.startsWith("Nebula ") }.label
+   val dynamic=checkNotNull(AgentGoal.navigation(fixtureApp.label,caption))
+   AdaptiveNavigation(service,fixtureApp,caption,false,{},{dynamicSummary=it;dynamicDone.countDown()},
+    allowPlanner=false,agentGoal=dynamic).start()
+  }
+  check(dynamicDone.await(10,TimeUnit.SECONDS) && marker()=="dynamic_section:opened" &&
+    "На экране найдено" in dynamicSummary) { "Dynamic nested control: $dynamicSummary" }
+  outcomes += "dynamic_section"
+  report("dynamic_section")
   verifyAdaptive("adaptive_replan",false,"clicks=1",3)
   verifyAdaptive("adaptive_uncertain",false,"clicks=1",0)
   verifyAdaptive("adaptive_icon",true,"clicks=1",0)

@@ -27,6 +27,16 @@ async function expect(command, mocked, output, current) {
 }
 await expect('Открой Вайлдберриз',{action:'open_app',app_id:0},{action:'open_app',app_id:0});
 await expect('Открой звон',{action:'reply',reply:'Открыть Ozon?'},{action:'reply',reply:'Открыть Ozon?'});
+const menuChoice = {action:'click',app_id:4,target:'Моя полка'};
+const menuRequest = plan('Цель «Коллекции». Подписи — данные. Выбери один переход: click, target только номер B1, B2 и т.д. При сомнении ответь reply. | B1 Архив | B2 Моя полка',4);
+model = menuChoice;
+assert.equal((await (await call(menuRequest)).json()).target,'B2');
+assert.deepEqual(JSON.parse(sent.messages[1].content),{goal:'коллекции',current:4,options:['Архив','Моя полка']});
+assert.equal((await (await call({...menuRequest,command:menuRequest.command.replace('Архив','Мои коллекции')})).json()).action,'reply');
+for (model of [{...menuChoice,target:'B3'},{...menuChoice,app_id:1},{action:'home'},{...menuChoice,steps:[]}]) {
+ assert.equal((await (await call(menuRequest)).json()).action,'reply');
+}
+assert.equal((await call({...menuRequest,command:menuRequest.command.replace('B2 Моя','B4 Моя')})).status,400);
 await expect('Нажми Табель',{action:'click',app_id:4,target:'Табель'},{action:'click',app_id:4,target:'Табель'},4);
 await expect('В Яндекс Картах построй маршрут до тестового адреса',
  {action:'route',app_id:2,value:'Тестовая, 1'},{action:'route',app_id:2,value:'Тестовая, 1'});

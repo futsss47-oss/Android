@@ -13,10 +13,17 @@ android {
  compileSdk = 35
  defaultConfig {
   applicationId = "com.example.aiphoneassistant"
+  if (providers.gradleProperty("arm64Only").orNull == "true") ndk.abiFilters.add("arm64-v8a")
+  val preview = providers.gradleProperty("parallelPreview").orNull == "true"
+  if (preview) applicationIdSuffix = ".preview"
+  val title = if (preview) "AI Phone Assistant Preview" else "AI Phone Assistant"
+  manifestPlaceholders["assistantTitle"] = title
+  manifestPlaceholders["assistantControl"] = "$title — управление экраном"
+  manifestPlaceholders["assistantCar"] = "$title — уведомления автомобиля"
   minSdk = 26
   targetSdk = 35
-  versionCode = 39
-  versionName = "0.17.0"
+  versionCode = 44
+  versionName = "0.18.0"
   testInstrumentationRunner = "com.example.aiphoneassistant.GigaAmInstrument"
  }
  if (releaseKeystore != null) {

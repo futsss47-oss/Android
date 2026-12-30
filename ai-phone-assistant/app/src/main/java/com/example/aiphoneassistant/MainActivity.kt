@@ -40,6 +40,14 @@ class MainActivity : Activity() {
 
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
+  // Preserve an existing installation's opt-out. Initialize once on a clean install.
+  val agentPrefs=getSharedPreferences("agent_setup",MODE_PRIVATE)
+  if(!agentPrefs.contains("initialized")){
+   val info=packageManager.getPackageInfo(packageName,0)
+   val routes=LearnedRouteStore(this)
+   if(info.firstInstallTime==info.lastUpdateTime && !routes.isEnabled()) routes.setEnabled(true)
+   agentPrefs.edit().putBoolean("initialized",true).apply()
+  }
   // Use platform views and the normal content area; no custom window or system-bar initialization.
   val root = LinearLayout(this).apply {
    orientation = LinearLayout.VERTICAL
@@ -86,7 +94,7 @@ class MainActivity : Activity() {
   root.addView(draft)
   heading("Разовая команда", 18f, 16)
   command = EditText(this).apply {
-   hint = "Например: нажми Табель в Сверхурочных"
+   hint = "Найди свечи в приложении …"
    minLines = 2
    setText(savedInstanceState?.getString("command"))
   }
@@ -107,7 +115,18 @@ class MainActivity : Activity() {
    } else recognizeSpeech(compareSpeechRequest)
   }
   heading("Навигация и сценарии", 18f, 16)
+  addButton("Экспорт последней задачи агента · JSON") {
+   if(AgentReport.latest==null) result.text="Сначала заверши задачу агента."
+   else startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+    addCategory(Intent.CATEGORY_OPENABLE)
+    type="application/json"
+    putExtra(Intent.EXTRA_TITLE,"assistant-search.json")
+   },180)
+  }
   addButton("Автономная навигация") { launchAdaptive() }
+  root.addView(TextView(this).apply {
+   text="Проверенные пути к поиску запоминаются на телефоне, если включена память маршрутов. Запросы и снимки в маршрут не входят."
+  })
   addButton("Изученные маршруты") { LearnedRouteDialogs(this, ::selectLearnedRoute).show() }
   addButton("Обучить сценарию") { recordWorkflow() }
   root.addView(TextView(this).apply {
@@ -123,6 +142,12 @@ class MainActivity : Activity() {
   addButton("Автомобильный режим") { startActivity(Intent(this, CarModeActivity::class.java)) }
   addButton("Анализ экрана") { startActivity(Intent(this, VisionReviewActivity::class.java)) }
   root.addView(TextView(this).apply{text="Для внешнего анализа одного снимка открой нужное приложение и скажи «Проанализируй экран через нейросеть». Сначала будет локальный просмотр и отдельное согласие."})
+  root.addView(CheckBox(this).apply {
+   text="Разрешить DeepSeek выбирать промежуточный шаг в диалоге и командах с ИИ. Модель получит цель перехода, имя приложения и короткие подписи кнопок. Они могут содержать личные данные."
+   val preferences=getSharedPreferences("assistant_controls",MODE_PRIVATE)
+   isChecked=preferences.getBoolean("dynamic_planner",false)
+   setOnCheckedChangeListener { _,enabled->preferences.edit().putBoolean("dynamic_planner",enabled).apply() }
+  })
   addButton("Подключение DeepSeek") { startActivity(Intent(this, ConnectionSettingsActivity::class.java)) }
   addButton("Доступ к управлению экраном") {
    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -179,7 +204,7 @@ class MainActivity : Activity() {
    if (NavigationTask.parse(typed) != null) setText(typed)
   }
   AlertDialog.Builder(this).setTitle("Куда перейти?")
-   .setMessage("Можно задать маршрут до пяти этапов, например «Меню → Каталог → Фильтры». Для подсветки в конце введи «Найди кнопку Мои документы». На телефоне можно открыть поиск, фильтры, каталог, меню, сортировку или настройки приложения. Для других целей можно отдельно разрешить помощь DeepSeek.")
+   .setMessage("Можно задать маршрут до пяти этапов, например «Меню → Каталог → Фильтры». Для подсветки в конце введи «Найди кнопку Мои документы». Назови раздел так, как он подписан в приложении. Можно указать цель своими словами, например «Где история просмотров». С DeepSeek помощник будет выбирать следующий переход по текущему экрану.")
    .setView(goal).setNegativeButton("Отмена", null)
    .setPositiveButton("Выбрать приложение") { _, _ ->
     val raw = goal.text.toString().trim()
@@ -198,7 +223,7 @@ class MainActivity : Activity() {
   val search = task?.active?.find
   val destination = task?.active?.button
   val vision = CheckBox(this).apply {
-   text = "Искать значки и надписи на снимках окна (Android 14+). Снимки останутся на телефоне."
+   text = "Искать значки и надписи на снимках окна (Android 14+). Облачный анализ одного снимка требует отдельного согласия."
    isChecked = false
    isEnabled = Build.VERSION.SDK_INT >= 34
   }
@@ -206,7 +231,7 @@ class MainActivity : Activity() {
    append("«$raw» в ${app.label}\n\n")
    if (service.guideOnly()) append("Включены подсказки. Помощник только выделит кнопку.\n\n")
    if (destination != null) append("«Только на телефоне» выполняет маршрут по порядку без модели. До четырёх прокруток вниз за задачу.\n\n")
-   append("«С DeepSeek» разрешает передать модели текущую цель, пройденные кнопки, название приложения и допустимые названия кнопок, если нужен промежуточный шаг. До пяти переходов в одном приложении, без отправки сообщений, ввода данных и покупок.")
+   append("«С DeepSeek» разрешает передать модели цель, название приложения и короткие подписи доступных кнопок, если нужен промежуточный шаг. Среди них могут быть личные данные. До пяти переходов в одном приложении, без отправки сообщений, ввода данных и покупок.")
   }
   fun begin(allowPlanner: Boolean) {
    if (deviceBusy || aiBusy || listening || !actions.stillInstalled(app) ||
@@ -219,7 +244,7 @@ class MainActivity : Activity() {
   if (search != null) {
    vision.visibility = View.GONE
    dialog.setPositiveButton("Найти на телефоне") { _, _ -> begin(false) }
-  } else if (destination != null) {
+  } else if (destination != null || (!service.guideOnly() && AgentGoal.navigation(app.label,raw)!=null)) {
    dialog.setPositiveButton("Только на телефоне") { _, _ -> begin(false) }
    dialog.setNeutralButton("С DeepSeek") { _, _ -> begin(true) }
   } else dialog.setPositiveButton("С DeepSeek") { _, _ -> begin(true) }
@@ -325,7 +350,7 @@ class MainActivity : Activity() {
    startService(Intent(this, DialogueService::class.java).setAction(DialogueService.STOP))
    return
   }
-  if (listening || aiBusy || deviceBusy) return
+  if (listening || aiBusy || deviceBusy || PhoneAccessibilityService.instance?.navigationBusy()==true) return
   val permissions = mutableListOf<String>()
   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
    permissions.add(Manifest.permission.RECORD_AUDIO)
@@ -424,7 +449,7 @@ class MainActivity : Activity() {
    return
   }
   if (runDeviceCommand(text, allowLocalVpn = false)) return
-  if (runLocalWorkflow(text)) return
+  if (runAgentSearch(text,withPlanner=true) || runLocalWorkflow(text)) return
   if (runLocalLaunch(text)) return
   val mapQuery = ScreenCommand.mapQuery(text)
   if (mapQuery != null) {
@@ -512,6 +537,17 @@ class MainActivity : Activity() {
  @Deprecated("Legacy speech recognition callback")
  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
   super.onActivityResult(requestCode, resultCode, data)
+  if(requestCode==180){
+   val uri=data?.data
+   val report=AgentReport.latest
+   if(resultCode==RESULT_OK && uri!=null && report!=null) {
+    result.text=runCatching {
+     checkNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use { it.write(report) }
+     "Журнал задачи сохранён без снимков и текста запроса."
+    }.getOrDefault("Не удалось сохранить журнал.")
+   }
+   return
+  }
   if (requestCode != speechRequest && requestCode != aiSpeechRequest && requestCode != compareSpeechRequest) return
   listening = false
   if (resultCode == RESULT_OK) {
@@ -574,6 +610,7 @@ class MainActivity : Activity() {
 
  override fun onDestroy() {
   deviceRequestId++
+  if(deviceBusy) PhoneAccessibilityService.instance?.cancelNavigation()
   vpn.cancel()
   super.onDestroy()
  }
@@ -587,6 +624,43 @@ class MainActivity : Activity() {
   val target = ScreenCommand.parse(raw) ?: return false
   result.text = "Ищу «${target.label}» в «${target.app}»…"
   actions.navigateTo(target) { message -> if (!isDestroyed) result.text = message }
+  return true
+ }
+
+ private fun runAgentSearch(raw:String,withPlanner:Boolean=false):Boolean {
+  val goal=AgentGoal.parse(raw) ?: return false
+  if(ScreenCommand.mapQuery(raw)!=null || !actions.useAgent(raw,goal)) return false
+  val service=PhoneAccessibilityService.instance
+  if(service==null || DialogueService.instance!=null || service.navigationBusy()){
+   result.text="Проверь службу специальных возможностей и останови текущую задачу.";return true
+  }
+  val lookup=actions.agentLookup(goal)
+  fun start(app:PhoneActions.InstalledApp){
+   if(deviceBusy || aiBusy || DialogueService.instance!=null || service.navigationBusy()) return
+   val id=++deviceRequestId
+   deviceBusy=true
+   result.text="Проверяю экран в приложении «"+app.label+"»…"
+   service.startSearch(app,goal,{!isDestroyed && !isFinishing && id==deviceRequestId},allowPlanner=withPlanner && getSharedPreferences("assistant_controls",MODE_PRIVATE).getBoolean("dynamic_planner",false)){
+    deviceBusy=false
+    result.text=it
+    Toast.makeText(this,it.take(150),Toast.LENGTH_LONG).show()
+   }
+  }
+  when {
+   lookup.automatic -> start(lookup.matches.single())
+   lookup.matches.isEmpty() -> result.text="Не нашёл приложение. Уточни название или сохрани его в памяти приложений."
+   else -> AlertDialog.Builder(this).setTitle("Где искать?").setItems(
+    lookup.matches.map { it.label+" · "+it.component.packageName }.toTypedArray()
+   ){_,index->
+    val selected=lookup.matches[index]
+    AlertDialog.Builder(this).setTitle("Запомнить выбор приложения?")
+     .setMessage("«"+goal.app+"» — "+selected.label)
+     .setPositiveButton("Запомнить"){_,_->
+      val error=actions.rememberApp(goal.app,selected)
+      if(error!=null) result.text=error else start(selected)
+     }.setNegativeButton("Только сейчас"){_,_->start(selected)}.show()
+   }.setNegativeButton("Отмена",null).show()
+  }
   return true
  }
 
@@ -655,7 +729,7 @@ class MainActivity : Activity() {
   if (deviceBusy || aiBusy) return
   try {
    if (runDeviceCommand(raw)) return
-   if (runLocalWorkflow(raw)) return
+   if (runAgentSearch(raw) || runLocalWorkflow(raw)) return
    if (runScreenNavigation(raw)) return
    if (runLocalLaunch(raw)) return
    if (!actions.openNamedTarget(raw)) actions.execute(raw)

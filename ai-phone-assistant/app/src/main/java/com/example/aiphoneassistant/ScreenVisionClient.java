@@ -179,7 +179,7 @@ final class ScreenVisionClient {
             while(names.hasNext()) if(!keys.contains(names.next())) throw formatError();
             String summary=displayText(obj.get("summary"),500);
             String answer=displayText(obj.get("explanation"),850);
-            List<String> sections=new ArrayList<>();
+            List<String> sections=new ArrayList<>(), controls=new ArrayList<>();
             int chars=summary.length()+answer.length();
             for(int i=0;i<LIST_KEYS.length;i++) {
                 JSONArray list=obj.getJSONArray(LIST_KEYS[i]);
@@ -188,13 +188,14 @@ final class ScreenVisionClient {
                 StringBuilder section=new StringBuilder(HEADINGS[i]);
                 for(int j=0;j<list.length();j++) {
                     String entry=displayText(list.get(j),350);
+                    if ("controls".equals(LIST_KEYS[i])) controls.add(entry);
                     chars+=entry.length();
                     if(chars>4200) throw sizeError();
                     section.append("\n• ").append(entry);
                 }
                 sections.add(section.toString());
             }
-            return new ScreenVisionReport(summary,answer,sections);
+            return new ScreenVisionReport(summary,answer,sections,controls,obj.getJSONArray("uncertainty").length()!=0);
         } catch (JSONException | RuntimeException e) { throw formatError(); }
     }
 
@@ -230,7 +231,11 @@ final class ScreenVisionClient {
 final class ScreenVisionReport {
     private final String summary,answer;
     private final List<String> sections;
-    ScreenVisionReport(String summary,String answer,List<String> sections) {
+    final List<String> controls;
+    final boolean uncertain;
+    ScreenVisionReport(String summary,String answer,List<String> sections,List<String> controls,boolean uncertain) {
+        this.controls=java.util.Collections.unmodifiableList(new ArrayList<>(controls));
+        this.uncertain=uncertain;
         this.summary=summary;this.answer=answer;this.sections=new ArrayList<>(sections);
     }
     String render() {

@@ -15,6 +15,25 @@ import java.util.concurrent.TimeUnit
 /** Real window capture -> same Activity and consent dialog as the voice command. No external API or keys. */
 internal object VisionReviewReplay {
  fun run(test:Instrumentation, launch:(String)->Unit) {
+  // No network: the pixels under a suggested button must survive the round trip.
+  val bitmap=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888)
+  try {
+   val slot=android.graphics.Rect(4,4,24,24)
+   var accepted=0
+   val review=AgentReview(android.graphics.Rect(0,0,32,32),listOf(slot),listOf(true),"поиск",{true}) { if(it!=null) accepted++ }
+   review.remember(bitmap)
+   check(review.matches(bitmap,0))
+   bitmap.setPixel(8,8,android.graphics.Color.RED)
+   check(!review.matches(bitmap,0))
+   val observation=CloudObservation(0)
+   check(review.needsReview(observation))
+   review.deliver(observation)
+   review.deliver(observation)
+   check(accepted==1)
+   val stopped=AgentReview(android.graphics.Rect(0,0,32,32),listOf(slot),listOf(false),"поиск",{true}) { error("cancelled review resumed") }
+   stopped.cancel()
+   stopped.deliver(observation)
+  } finally { bitmap.recycle() }
   val ui=test.getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
   launch("unique")
   val service=checkNotNull(PhoneAccessibilityService.instance)
@@ -38,6 +57,11 @@ internal object VisionReviewReplay {
    test.runOnMainSync {
     check(review.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE!=0)
     check(form().findViewWithTag<ImageView>("vision_preview")?.drawable!=null){"No decoded preview"}
+    val proxy=form().findViewWithTag<android.widget.CheckBox>("vision_proxy")
+    proxy.isChecked=true
+    check(form().findViewWithTag<EditText>("vision_key").visibility==android.view.View.GONE)
+    proxy.isChecked=false
+    check(form().findViewWithTag<EditText>("vision_key").visibility==android.view.View.VISIBLE)
     form().findViewWithTag<EditText>("vision_endpoint").setText("https://vision.invalid/v1/chat/completions")
     form().findViewWithTag<EditText>("vision_model").setText("fixture-model")
     form().findViewWithTag<EditText>("vision_key").setText("synthetic-nonsecret")

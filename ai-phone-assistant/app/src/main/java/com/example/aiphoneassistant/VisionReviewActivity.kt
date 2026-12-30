@@ -25,24 +25,24 @@ import kotlin.concurrent.thread
 
 /** Pixels never travel in an intent or a saved-state bundle. Each ticket can be taken once. */
 internal object VisionCapture {
- private data class Pending(val ticket:String,val jpeg:ByteArray,val expires:Long)
+ data class Pending(val ticket:String,val jpeg:ByteArray,val expires:Long,val review:AgentReview?)
  private var pending:Pending?=null
  private val handler=Handler(Looper.getMainLooper())
  private val expiry=Runnable{clear()}
- fun clear(){ handler.removeCallbacks(expiry); pending?.jpeg?.fill(0); pending=null }
- fun take(ticket:String?):ByteArray? {
+ fun clear(){ handler.removeCallbacks(expiry); val old=pending; pending=null; old?.jpeg?.fill(0); old?.review?.deliver(null) }
+ fun take(ticket:String?):Pending? {
   val p=pending?:return null
   if(SystemClock.elapsedRealtime()>=p.expires){clear();return null}
   if(p.ticket!=ticket)return null
-  handler.removeCallbacks(expiry);pending=null;return p.jpeg
+  handler.removeCallbacks(expiry);pending=null;return p
  }
- fun request(service:PhoneAccessibilityService,expected:LocalScreenStamp?,current:()->Boolean,done:(String)->Unit){
+ fun request(service:PhoneAccessibilityService,expected:LocalScreenStamp?,current:()->Boolean,review:AgentReview?=null,done:(String)->Unit){
   val initial=LocalScreenState.capture(service)
   if(initial==null || expected!=initial.stamp || initial.privateText || initial.adOrModal || initial.actionSensitive ||
    DropdownCommand.blockedPackage(initial.stamp.window.packageName) || initial.stamp.window.packageName==service.packageName){
    done("Снимок недоступен: окно сменилось или содержит чувствительные элементы. Ничего не отправлено.");return
   }
-  ScreenOcr.capture(service,initial.stamp.window.windowId,current,work=::encodePreview,failed={
+  ScreenOcr.capture(service,initial.stamp.window.windowId,current,work={image->review?.remember(image);encodePreview(image)},failed={
    done("Android не предоставил снимок этого окна. Ничего не отправлено.")
   },done={bytes->
    val fresh=LocalScreenState.capture(service)
@@ -51,10 +51,10 @@ internal object VisionCapture {
    }
    clear()
    val ticket=UUID.randomUUID().toString()
-   pending=Pending(ticket,bytes,SystemClock.elapsedRealtime()+60_000);handler.postDelayed(expiry,60_000)
+   pending=Pending(ticket,bytes,SystemClock.elapsedRealtime()+60_000,review);review?.onCancel={if(pending?.ticket==ticket) clear()};handler.postDelayed(expiry,60_000)
    try{service.startActivity(Intent(service,VisionReviewActivity::class.java).putExtra("frame_ticket",ticket)
-    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    done("Снимок подготовлен на телефоне. Проверь его перед отправкой.")
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or (if(review!=null) Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS else 0)))
+    if(review==null) done("Снимок подготовлен на телефоне. Проверь его перед отправкой.")
    }catch(_:Exception){clear();done("Не удалось открыть просмотр. Ничего не отправлено.")}
   })
  }
@@ -101,6 +101,7 @@ class VisionReviewActivity:Activity(){
  private var keyField:EditText?=null
  private var dialog:AlertDialog?=null
  private var client:ScreenVisionClient?=null
+ private var agent:AgentReview?=null
  private var generation=0
  private var resumed=false
  private var waitingForPick=false
@@ -120,8 +121,12 @@ class VisionReviewActivity:Activity(){
   scroll=ScrollView(this).apply{addView(root)};setContentView(scroll)
   val ticket=intent.getStringExtra("frame_ticket");intent.removeExtra("frame_ticket")
   val frame=VisionCapture.take(ticket)
-  if(frame!=null && state==null)review(frame) else {
-   frame?.fill(0);home(if(ticket!=null||state!=null)"Предыдущий кадр закрыт. Чтобы продолжить, выбери снимок заново." else "")
+  if(frame!=null && state==null && frame.review?.active()!=false){
+   agent=frame.review
+   agent?.onCancel={discard();finish()}
+   review(frame.jpeg)
+  } else {
+   frame?.review?.deliver(null);frame?.jpeg?.fill(0);home(if(ticket!=null||state!=null)"Предыдущий кадр закрыт. Чтобы продолжить, выбери снимок заново." else "")
   }
  }
  private fun home(notice:String) {
@@ -187,23 +192,56 @@ class VisionReviewActivity:Activity(){
     if(loaded!=pos){loaded=pos;input.setText(prompts[pos].second)}
    }
   }
+  agent?.let {
+   presets.visibility=View.GONE
+   input.setText(it.question)
+   input.isEnabled=false
+   input.setSingleLine(false)
+   input.setTextColor(android.graphics.Color.DKGRAY)
+  }
   label("Модель с поддержкой изображений",18f)
-  label("Нужен совместимый HTTPS API chat/completions. Твой обычный текстовый DeepSeek не обязательно поддерживает изображения. Ответ будет только показан, без нажатий и выполнения команд.")
+  if(agent!=null) label("Mistral или выбранная модель предложит номер элемента. Помощник перепроверит экран и продолжит задачу. Для кнопки без подписи потребуется твой выбор.")
+  else label("Mistral работает через прокси помощника. Можно выбрать свой API chat/completions. Ответ будет только показан, без нажатий и выполнения команд.")
   val prefs=getSharedPreferences("vision_provider",MODE_PRIVATE)
+  val useProxy=CheckBox(this).apply {
+   text="Mistral Small 3.1 через Cloudflare Workers AI · использовать токен помощника"
+   tag="vision_proxy"
+   isChecked=proxyReady() || prefs.getString("url","").isNullOrBlank()
+   root.addView(this)
+  }
   val url=field("HTTPS endpoint",prefs.getString("url","").orEmpty(),2048,InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
   val model=field("Название модели",prefs.getString("model","").orEmpty(),100,InputType.TYPE_CLASS_TEXT)
   val token=field("Ключ провайдера (не сохраняется)","",4096,InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
   keyField=token
-  val send=button("Проверить отправку"){confirm(url,model,token,input)}
+  fun showProvider(){
+   listOf(url,model,token).forEach { it.visibility=if(useProxy.isChecked)View.GONE else View.VISIBLE }
+   if(useProxy.isChecked)token.text.clear()
+  }
+  useProxy.setOnCheckedChangeListener { _,_->showProvider() }
+  showProvider()
+  val send=button("Проверить отправку"){confirm(url,model,token,input,useProxy.isChecked)}
   send.tag="vision_send";input.tag="vision_question";url.tag="vision_endpoint";model.tag="vision_model";token.tag="vision_key"
   status=label("Ничего не отправлено.")
   button("Отменить и закрыть"){finish()}
   root.requestFocus();scroll.post{scroll.scrollTo(0,0)}
  }
- private fun confirm(url:EditText,model:EditText,token:EditText,question:EditText){
-  if(!resumed||bytes==null||client!=null||dialog!=null)return
-  val ep=runCatching{URI(url.text.toString().trim())}.getOrNull()
-  val m=model.text.toString().trim();val key=token.text.toString().trim();val q=question.text.toString().trim()
+ private val visionBase="https://ai-phone-assistant.futsss47.workers.dev"
+ private fun proxyToken():String {
+  val config=getSharedPreferences("ai_proxy",MODE_PRIVATE)
+  if(!config.getString("url","").orEmpty().trim().trimEnd('/').equals(visionBase,true))return ""
+  return config.getString("token","").orEmpty().trim()
+ }
+ private fun proxyReady()=proxyToken().isNotBlank()
+ private fun confirm(url:EditText,model:EditText,token:EditText,question:EditText,useProxy:Boolean){
+  if(!resumed||bytes==null||client!=null||dialog!=null||agent?.active()==false)return
+  val ep=if(useProxy)URI("$visionBase/vision") else runCatching{URI(url.text.toString().trim())}.getOrNull()
+  val m=if(useProxy)"@cf/mistralai/mistral-small-3.1-24b-instruct" else model.text.toString().trim()
+  val key=if(useProxy)proxyToken() else token.text.toString().trim()
+  val q=question.text.toString().trim()
+  if(useProxy&&key.isBlank()){
+   status.text="Укажи адрес $visionBase и токен в настройках прокси помощника или выбери свой API."
+   return
+  }
   if(ep==null||ep.scheme!="https"||ep.host.isNullOrBlank()||ep.rawUserInfo!=null||ep.rawFragment!=null||ep.rawQuery!=null||
     m.isBlank()||key.isBlank()||q.isBlank()||key.any{it<' '||it=='\u007f'}){
    status.text="Укажи HTTPS endpoint без параметров и логина, модель, ключ и вопрос.";return
@@ -212,7 +250,7 @@ class VisionReviewActivity:Activity(){
   dialog=AlertDialog.Builder(this).setTitle("Отправить один снимок?")
    .setMessage("Получатель: ${ep.toASCIIString()}\nМодель: $m\nВопрос: $q\n\nБудут переданы показанное изображение и этот вопрос, а ключ будет использован для авторизации. Провайдер может взимать плату.")
    .setNegativeButton("Не отправлять",null).setPositiveButton("Отправить один раз"){_,_->
-    if(resumed&&!isFinishing&&generation==run&&client==null){
+    if(resumed&&!isFinishing&&generation==run&&client==null && (!useProxy||key==proxyToken()) && agent?.active()!=false && (agent==null || agent?.question==q)){
      val payload=bytes?:return@setPositiveButton
      bytes=null;token.text.clear();root.findViewWithTag<Button>("vision_send").isEnabled=false
      val call=ScreenVisionClient();client=call
@@ -222,12 +260,50 @@ class VisionReviewActivity:Activity(){
      }
      status.text="Ожидаю ответ от ${ep.host}…"
      thread(name="vision-reviewed-request"){
-      val result=try{true to call.analyze(ep,m,key,q,payload).render()}
+      var report:ScreenVisionReport?=null
+      val result=try{true to call.analyze(ep,m,key,q,payload).also{report=it}.render()}
       catch(e:ScreenVisionException){false to (e.message ?: "Не удалось получить анализ.")}
       catch(_:Exception){false to "Ошибка соединения. Проверь адрес и модель."}finally{payload.fill(0)}
       runOnUiThread{
        if(client===call&&!isFinishing&&!isDestroyed&&generation==run){
-        client=null;releaseImage();root.removeAllViews();label("Анализ экрана",24f)
+        client=null
+        val link=agent
+        if(link!=null){
+         val selected=report?.let(link::decode)
+         if(selected==null){
+          status.text=if(result.first)"Нет однозначной подсказки. Действия остановлены." else result.second
+          link.deliver(null)
+          releaseImage()
+          return@runOnUiThread
+         }
+         fun resumeTask(){
+          if(!resumed || !link.active() || isFinishing) return
+          link.deliver(selected)
+          finish()
+         }
+         if(!resumed){link.deliver(null);finish();return@runOnUiThread}
+         if(!link.needsReview(selected)){resumeTask();return@runOnUiThread}
+         val image=bitmap ?: return@runOnUiThread
+         val r=android.graphics.Rect(link.slots[selected.index])
+         r.offset(-link.frame.left,-link.frame.top)
+         val x=image.width.toFloat()/link.frame.width()
+         val y=image.height.toFloat()/link.frame.height()
+         val marked=image.copy(Bitmap.Config.ARGB_8888,true)
+         android.graphics.Canvas(marked).drawRect(r.left*x,r.top*y,r.right*x,r.bottom*y,android.graphics.Paint().apply{
+          style=android.graphics.Paint.Style.STROKE;color=android.graphics.Color.RED;strokeWidth=5f
+         })
+         preview?.setImageBitmap(marked)
+         bitmap=marked;image.recycle()
+         root.removeAllViews()
+         label("Проверь выделенную кнопку",22f)
+         label("Модель выбрала выделенную область. Назначение элемента не подтверждено. Если не уверен, отмени действие.")
+         button("Нажать выделенную кнопку и продолжить"){resumeTask()}
+         button("Отменить"){finish()}
+         root.addView(preview)
+         scroll.scrollTo(0,0)
+         return@runOnUiThread
+        }
+        releaseImage();root.removeAllViews();label("Анализ экрана",24f)
         if(result.first){label("Ответ модели · ${ep.host}",18f);label(result.second)} else {
          label(result.second + " Автоповтора нет.")
         }
@@ -240,6 +316,7 @@ class VisionReviewActivity:Activity(){
  }
  private fun releaseImage(){preview?.setImageDrawable(null);preview=null;bitmap?.recycle();bitmap=null;bytes?.fill(0);bytes=null}
  private fun discard(){
+  agent?.deliver(null);agent=null
   ++generation;dialog?.dismiss();dialog=null;client?.cancel();client=null;keyField?.text?.clear();keyField=null;releaseImage()
  }
  override fun onResume(){super.onResume();resumed=true}

@@ -131,8 +131,14 @@ internal class LearnedRouteLedger(
   else all().filter { it.packageName == packageName && it.packageVersion == packageVersion }
 
  fun saveConfirmed(packageName: String, packageVersion: Long, confirmedSteps: List<String>,
-                   goalReached: Boolean, userApproved: Boolean): LearnedRoute? = synchronized(lock) {
-  if (!goalReached || !userApproved || !validPackage(packageName) || packageVersion <= 0 ||
+                   goalReached: Boolean, userApproved: Boolean): LearnedRoute? =
+  if(goalReached && userApproved) commit(packageName,packageVersion,confirmedSteps) else null
+
+ fun learnVerified(packageName:String, packageVersion:Long, steps:List<String>):LearnedRoute? =
+  if(steps==listOf("Поиск") || steps==listOf("Меню","Поиск")) commit(packageName,packageVersion,steps) else null
+
+ private fun commit(packageName:String,packageVersion:Long,confirmedSteps:List<String>):LearnedRoute? = synchronized(lock) {
+  if (!validPackage(packageName) || packageVersion <= 0 ||
    confirmedSteps.size !in 1..MAX_STEPS) return@synchronized null
   val steps = confirmedSteps.toList()
   if (steps.any { it !in labels }) return@synchronized null
